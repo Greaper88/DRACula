@@ -6,7 +6,14 @@ output. SOL shows BIOS and operating system text sent to its serial port.
 
 Install the [web dashboard or desktop JAR](../README.md), then add your
 controller in **Manage devices** and choose **Connect**. Use an authorized
-controller account and a trusted management network.
+controller account and an isolated management network. Read the
+[device security limits](../SECURITY.md#device-connections) first. The current
+KVM profile requires viewer encryption off. HTTPS to the dashboard protects
+only the browser side.
+
+For 0.1.5 builds, verify the SHA-256 fingerprint independently before accepting
+the first login. Check the reported tag against the server label. A changed
+pairing requires review. KVM requires Linux Landlock ABI 3 or later.
 
 ## Open the DRAC 5 KVM console
 

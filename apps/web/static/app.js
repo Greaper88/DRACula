@@ -10,10 +10,17 @@ function toast(message){text('toast',message);show('toast',true);clearTimeout(to
 async function api(path,options={}){
  const response=await fetch('/api'+path,{...options,credentials:'same-origin',headers:{'Content-Type':'application/json',...(options.headers||{})}});
  let body={};try{body=await response.json();}catch{}
+ if(body.identity_failed){
+  const device=current();
+  if(device&&path.startsWith('/devices/'+device.id+'/')){
+   device.connected=false;state.rows=[];state.power=null;useCapabilities(null);
+   show('table-wrap',false);show('notice',true);text('notice',body.detail);
+  }
+ }
  if(!response.ok){if(response.status===401 && path!='/login')signedOut();throw Error(typeof body.detail==='string'?body.detail:'The request could not be completed.');}
  return body;
 }
-function signedOut(){resetSettings();closeConsole();closeSol();show('app',false);show('login-view',true);state.rows=[];state.devices=[];$('login-password').value='';}
+function signedOut(){for(const dialog of document.querySelectorAll('dialog[open]'))dialog.close();resetSettings();closeConsole();closeSol();show('app',false);show('login-view',true);state.rows=[];state.devices=[];$('login-password').value='';}
 function current(){return state.devices.find(d=>d.id===state.device);}
 async function signedIn(){
  show('login-view',false);show('app',true);state.fullCatalog=await api('/catalog');state.catalog=state.fullCatalog;await reloadDevices();renderNavigation();selectPage(state.page);
@@ -34,8 +41,9 @@ function renderDevice(){
  const writable=device?.settings_writable&&state.capabilities?.settings;
  text('workspace-mode',writable?'STAGED EDITS':'VIEW ONLY');text('field-mode',writable?'Changes require confirmation':'Read-only connection');text('access-mode',writable?'Confirmed edits':state.capabilities?'Confirmed power':'Not connected');text('access-mode-note',state.capabilities?'Review before sending':'Connect to detect capabilities');text('access-pill',state.capabilities?'CONFIRMATION REQUIRED':'NOT CONNECTED');text('sidebar-mode',writable?'Confirmation required':'Read-only mode');text('sidebar-mode-note',writable?'KVM input starts off':'No power or configuration changes');
  text('crumb-device',device?.name||'No device selected');text('summary-name',device?.name||'No devices');text('summary-address',device?.address||'Add a device to begin');
+ $('sol').title=state.capabilities?.sol_transport||'';
  show('sol',Boolean(state.capabilities?.sol));$('sol').disabled=!device?.connected||state.settingsBusy;
- show('kvm',Boolean(state.capabilities?.kvm));text('device-subtitle',device?`${device.address} · ${device.username} · ${state.capabilities?.source||'Management controller'}`:'Add your first DRAC in Manage devices.');text('summary-connection',device?.connected?'Connected':'Disconnected');text('summary-connection-note',device?.connected?'Status connection is active':'Ready when you are');
+ show('kvm',Boolean(state.capabilities?.kvm));text('device-subtitle',device?`${device.address} · ${device.username} · ${state.capabilities?.source||'Management controller'}`:'Add your first DRAC in Manage devices.');text('summary-connection',device?.connected?'Connected':'Disconnected');text('summary-connection-note',device?.connected?(state.capabilities?.ipmi_transport||'Status connection is active'):'Ready when you are');
  text('connect',device?.connected?'Disconnect':'Connect device');$('connect').disabled=!device||state.settingsBusy;$('empty-connect').disabled=!device;$('refresh').disabled=!device?.connected||state.settingsBusy;$('kvm').disabled=!device?.has_password||state.settingsBusy;
 }
 function renderNavigation(){
@@ -102,18 +110,61 @@ async function loadPage(){
  }catch(error){if(revision!==state.revision)return;state.rows=[];state.power=null;renderRows();renderActions();show('table-wrap',false);show('notice',true);text('notice',error.message);}
  finally{if(revision===state.revision)$('refresh').disabled=!current()?.connected;}
 }
+function identityText(label,identity,preLogin=false){
+ if(!identity)return label+'\nNo previous certificate';
+ const fingerprint=identity.fingerprint.match(/.{1,4}/g).join(' ');
+ const tag=preLogin?'Checked after login':identity.tag||'Unavailable';
+ return label+' · SHA-256\n'+fingerprint+'\nService tag   '+tag+(identity.accepted?'\nTrusted   '+new Date(identity.accepted).toLocaleString():'');
+}
+function reviewIdentity(review){
+ const cert=review.kind==='certificate';
+ const dialog=$('trust-dialog');
+ text('trust-host','CONTROLLER · '+review.address);
+ text('trust-title',cert?(review.previous?'Certificate changed':'Verify first certificate'):'Service tag changed');
+ text('trust-warning',cert?'Check the fingerprint independently before sending credentials. DRACula will verify the server tag after login.':'The controller reported a different server identity. Verify the tag before replacing the saved pairing.');
+ text('trust-previous',identityText('Previously trusted',review.previous));
+ text('trust-presented',identityText('Presented',review.presented,cert));
+ text('trust-approve',cert?'Trust and sign in':'Accept new pairing');
+ dialog.returnValue='cancel';
+ return new Promise(resolve=>{
+  dialog.addEventListener('close',()=>resolve(dialog.returnValue==='approve'),{once:true});
+  dialog.showModal();
+ });
+}
 async function toggleConnection(){
  if(!leaveSettings())return;resetSettings();
  const device=current();if(!device)return;closeSol();if(!device.has_password&&!device.connected){editProfile(device);return;}
  $('connect').disabled=true;show('notice',true);text('notice',device.connected?'Closing the status connection…':'Connecting to your DRAC…');
- try{await api(`/devices/${device.id}/${device.connected?'disconnect':'connect'}`,{method:'POST'});await reloadDevices();await selectPage(state.page);}catch(error){show('notice',true);text('notice',error.message);}finally{renderDevice();}
+ try{
+  const path='/devices/'+device.id+'/'+(device.connected?'disconnect':'connect');
+  let result=await api(path,{method:'POST'});
+  while(result.review){
+   const confirmed=await reviewIdentity(result.review);
+   if(current()?.id!==device.id)return;
+   result=await api(path,{method:'POST',body:JSON.stringify({token:result.review.token,confirmed})});
+   if(!confirmed)break;
+  }
+  await reloadDevices();await selectPage(state.page);
+ }catch(error){show('notice',true);text('notice',error.message);}finally{renderDevice();}
 }
 function renderDevices(){
- $('device-list').replaceChildren();for(const device of state.devices){const row=document.createElement('div');row.className='device-row';const info=document.createElement('div');const name=document.createElement('strong');name.textContent=device.name;const detail=document.createElement('p');detail.textContent=`${device.address} · ${device.username} · ${device.has_password?'Password saved':'Password needed'}`;info.append(name,detail);const edit=document.createElement('button');edit.textContent='Edit';edit.onclick=()=>editProfile(device);const remove=document.createElement('button');remove.textContent='Remove';remove.onclick=async()=>{if(!confirm(`Remove ${device.name} from DRACula? This does not change the machine.`))return;try{await api('/devices/'+device.id,{method:'DELETE'});await reloadDevices();await selectPage(state.page);}catch(error){toast(error.message);}};row.append(info,edit,remove);$('device-list').append(row);}
+ $('device-list').replaceChildren();for(const device of state.devices){const row=document.createElement('div');row.className='device-row';const info=document.createElement('div');const name=document.createElement('strong');name.textContent=device.name;const detail=document.createElement('p');detail.textContent=`${device.address} · ${device.username} · ${device.has_password?'Password saved':'Password needed'}`;if(device.ipmi_only)detail.textContent+=' · IPMI only';
+ else if(device.identity)detail.textContent+=' · Tag '+(device.identity.tag||'unavailable');
+ if(device.ipmi_policy==='legacy')detail.textContent+=' · Legacy LAN allowed';
+ info.append(name,detail);const edit=document.createElement('button');edit.textContent='Edit';edit.onclick=()=>editProfile(device);const remove=document.createElement('button');remove.textContent='Remove';remove.onclick=async()=>{if(!confirm(`Remove ${device.name} from DRACula? This does not change the machine.`))return;try{await api('/devices/'+device.id,{method:'DELETE'});await reloadDevices();await selectPage(state.page);}catch(error){toast(error.message);}};row.append(info,edit,remove);$('device-list').append(row);}
  if(!state.devices.length){const p=document.createElement('p');p.textContent='No devices configured yet.';$('device-list').append(p);}
 }
 function editProfile(device=null){
- $('profile-form').dataset.id=device?.id||'';text('profile-title',device?'Edit device':'Add device');$('profile-name').value=device?.name||'';$('profile-address').value=device?.address||'';$('profile-user').value=device?.username||'root';$('profile-password').value='';text('profile-password-note',device?.has_password?'Leave blank to keep the saved password. Stored passwords are never displayed.':'Encrypted on the server. A password is needed before connecting.');text('profile-error','');$('profile-dialog').showModal();
+ $('profile-form').dataset.id=device?.id||'';text('profile-title',device?'Edit device':'Add device');$('profile-name').value=device?.name||'';$('profile-address').value=device?.address||'';$('profile-user').value=device?.username||'root';$('profile-password').value='';$('profile-policy').value=device?.ipmi_policy||'encrypted';$('profile-only').checked=!!device?.ipmi_only;
+ show('profile-identity',!!device?.identity);
+ text('profile-identity',device?.identity?identityText('Trusted',device.identity):'');
+ const update=()=>{
+  const changed=!!device?.has_password&&(device.address!==$('profile-address').value.trim()||device.username!==$('profile-user').value.trim());
+  $('profile-password').required=changed;$('profile-password').value='';
+  text('profile-password-note',changed?'Re-enter the password for the changed address or username.':device?.has_password?'Leave blank to keep the saved password. Stored passwords are never displayed.':'Encrypted on the server. A password is needed before connecting.');
+ };
+ $('profile-address').oninput=update;$('profile-user').oninput=update;update();
+ text('profile-error','');$('profile-dialog').showModal();
 }
 // Settings are staged locally. Only explicit confirmation calls the submit endpoint.
 function fieldEditable(row){return Boolean(row.edit&&current()?.settings_writable&&current()?.connected&&!state.settingsNeedsRefresh);}
@@ -207,7 +258,7 @@ function renderConsoleStatus(phase,detail='',info={}){
  if(phase!=='connected')consoleInput()?.reset(true);
  const names={starting:'Connecting',connected:'Connected',reconnecting:'Reconnecting',failed:'Disconnected',expired:'Session ended',closing:'Closing'};
  const details={starting:'Opening remote console…',connected:info.generation>1?'Connection restored · Input starts off.':'Connected · Enable keyboard and mouse to control this machine.',reconnecting:'Reconnecting automatically.',failed:'Automatic reconnect stopped. Close this window and try again.',expired:'This console session ended. Open it again to reconnect.',closing:'Closing your console…'};
- let message=detail||details[phase]||details.starting;
+ let message=info.identity_failed?'Identity check stopped. Reconnect the device to review its certificate and service tag.':detail||details[phase]||details.starting;
  if(phase==='reconnecting'&&!detail){if(info.attempt)message+=` Attempt ${info.attempt}.`;if(info.retry_in>0)message+=` Next try in ${info.retry_in}s.`;}
  $('console-health').dataset.state=phase;
  const label=names[phase]||names.starting;
@@ -256,6 +307,10 @@ async function openConsole(){
        if(terminal&&info.state!=='failed'&&info.state!=='expired')return;
        consoleInput()?.update(info);phase=info.state;if(phase==='connected'&&!connectedAt)connectedAt=Date.now();
        if(phase==='failed'||phase==='expired')terminal=true;
+       if(info.identity_failed&&current()?.id===device){
+        current().connected=false;state.rows=[];state.power=null;useCapabilities(null);show('table-wrap',false);
+        show('notice',true);text('notice','Device identity changed. Reconnect to review it.');
+       }
        $('console-canvas').hidden=phase!=='connected';renderConsoleStatus(phase,'',info);
       }else if(info.type==='input-status'){consoleInput()?.update(info);if(info.error)text('console-input-note',info.error);
       }else if(info.message){terminal=true;$('console-canvas').hidden=true;renderConsoleStatus('failed',info.message);}
@@ -276,10 +331,21 @@ async function openConsole(){
 $('login-form').onsubmit=async event=>{event.preventDefault();const button=event.submitter;button.disabled=true;try{await api('/login',{method:'POST',body:JSON.stringify({password:$('login-password').value})});$('login-password').value='';await signedIn();}catch(error){text('login-error',error.message);}finally{button.disabled=false;}};
 $('device-picker').onchange=async()=>{if(!leaveSettings()){$('device-picker').value=state.device;return;}resetSettings();closeSol();await closeConsole();state.device=$('device-picker').value;useCapabilities(current()?.connected?await api(`/devices/${state.device}/capabilities`):null);text('summary-updated','Not yet');renderDevice();await selectPage('overview');};
 $('connect').onclick=toggleConnection;$('empty-connect').onclick=toggleConnection;$('refresh').onclick=loadPage;$('filter').oninput=renderRows;
+$('activity').onclick=async()=>{
+ try{
+  const entries=await api('/activity');
+  const rows=$('activity-rows');rows.replaceChildren();
+  for(const entry of entries){
+   const row=rows.insertRow();
+   for(const value of [new Date(entry.time).toLocaleString(),entry.target,entry.event,entry.outcome])row.insertCell().textContent=value;
+  }
+  $('activity-dialog').showModal();
+ }catch(error){toast(error.message);}
+};
 $('manage').onclick=()=>{$('devices-dialog').showModal();};$('new-device').onclick=()=>editProfile();
 for(const button of document.querySelectorAll('[data-about]'))button.onclick=()=>{$('about-dialog').showModal();};
 for(const button of document.querySelectorAll('[data-close]'))button.onclick=()=>{$(button.dataset.close).close();if(button.dataset.close==='profile-dialog')$('profile-password').value='';};
-$('profile-form').onsubmit=async event=>{event.preventDefault();const id=$('profile-form').dataset.id;const body={name:$('profile-name').value.trim(),address:$('profile-address').value.trim(),username:$('profile-user').value.trim()};if($('profile-password').value||!id)body.password=$('profile-password').value;event.submitter.disabled=true;
+$('profile-form').onsubmit=async event=>{event.preventDefault();const id=$('profile-form').dataset.id;const body={name:$('profile-name').value.trim(),address:$('profile-address').value.trim(),username:$('profile-user').value.trim(),ipmi_policy:$('profile-policy').value,ipmi_only:$('profile-only').checked};if($('profile-password').value||!id)body.password=$('profile-password').value;event.submitter.disabled=true;
  try{const saved=await api('/devices'+(id?'/'+id:''),{method:id?'PUT':'POST',body:JSON.stringify(body)});state.device=saved.id;$('profile-password').value='';$('profile-dialog').close();await reloadDevices();await selectPage('overview');toast('Device profile saved.');}catch(error){text('profile-error',error.message);}finally{event.submitter.disabled=false;}};
 $('profile-dialog').addEventListener('close',()=>{$('profile-password').value='';});$('logout').onclick=async()=>{if(!leaveSettings())return;resetSettings();closeSol();await closeConsole();try{await api('/logout',{method:'POST'});}finally{signedOut();}};
 $('apply-settings').onclick=applySettings;$('discard-settings').onclick=()=>{state.drafts.clear();renderRows();};$('cancel-settings').onclick=cancelSettingsReview;$('confirm-settings').onclick=confirmSettings;$('settings-review').addEventListener('cancel',event=>{event.preventDefault();cancelSettingsReview();});

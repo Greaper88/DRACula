@@ -7,12 +7,12 @@ installed separately.
 
 ## Download and launch
 
-Download [DRACula-0.1.4.jar](https://github.com/Greaper88/DRACula/releases/download/v0.1.4/DRACula-0.1.4.jar)
-from the [release page](https://github.com/Greaper88/DRACula/releases/tag/v0.1.4).
+Download [DRACula-0.1.5.jar](https://github.com/Greaper88/DRACula/releases/download/v0.1.5/DRACula-0.1.5.jar)
+from the [release page](https://github.com/Greaper88/DRACula/releases/tag/v0.1.5).
 Double-click it if JAR files are associated with Java, or run:
 
 ```sh
-java -jar DRACula-0.1.4.jar
+java -jar DRACula-0.1.5.jar
 ```
 
 First setup requires HTTPS access to GitHub's official standalone-Python release.
@@ -32,6 +32,14 @@ Published-JAR backend setup passed on Windows, macOS and Linux hosted runners.
 This confirms setup/runtime startup; hardware access and vendor KVM compatibility
 on non-Linux systems remain unverified.
 
+Run under an unprivileged OS account on a trusted management network.
+When you connect to a DRAC 5, version 0.1.5 prompts you to
+verify the first certificate before login and records the service tag. See
+**Manage devices → Edit** for the pairing and IPMI policy, and **Activity** for
+recent events. The viewer requires the controller's KVM encryption setting
+to be off. Read the
+[security limits](../../SECURITY.md) before connecting.
+
 DRAC HTTP uses a private stdlib transport without requiring curl. Desktop IPMI
 still needs `ipmitool` on PATH. The Docker app includes its IPMI and KVM libraries.
 Support for a Java runtime on an OS does not by itself validate the legacy vendor
@@ -47,7 +55,8 @@ not move or delete saved profiles.
 
 ## KVM dependencies on Linux x86-64
 
-The portable JAR prepares private Java on first KVM use. The viewer also requires
+The 0.1.5 viewer needs Linux Landlock ABI 3 or later. Missing support blocks
+KVM while leaving status and SOL available. The portable JAR prepares private Java on first KVM use. The viewer also requires
 32-bit glibc, libstdc++, X11, Xext, Xrender, Xtst, Xi, freetype, fontconfig and ALSA.
 Starting in 0.1.3, desktop builds check Java's graphics and fonts locally before starting
 any KVM device session. If Xtst is missing, the portable launcher downloads the
@@ -80,7 +89,7 @@ Commons dependencies from Maven Central. Build with:
 ./apps/desktop/build.sh
 ```
 
-The output is `dist/DRACula-0.1.4.jar`. It embeds Java dependencies with their
+The output is `dist/DRACula-0.1.5.jar`. It embeds Java dependencies with their
 upstream notices, shared Python source and launcher support files, with no device
 credentials, runtime binaries or Dell viewer.
 
@@ -91,7 +100,7 @@ For the existing source launcher:
 ./launcher/drac5 --setup
 ```
 
-Source mode uses the checkout's Python/curl tools and `.local` state. It remains
+Source mode uses the checkout's Python tools and `.local` state. It remains
 useful for development. The portable JAR uses its independent per-user data store.
 
 ## Devices and passwords

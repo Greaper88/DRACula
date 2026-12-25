@@ -1,6 +1,7 @@
 # Copyright 2026 DRACula contributors
 # SPDX-License-Identifier: Apache-2.0
 """DRAC 5 console launcher. Legacy TLS is scoped to a single device client."""
+from .identity import Identity, IdentityError
 import argparse
 import getpass
 import hashlib
@@ -32,7 +33,8 @@ class Device:
     def __init__(self, host):
         self.host = str(ipaddress.IPv4Address(host))
         self._auth = None
-        self.work = tempfile.TemporaryDirectory(prefix='http-', dir=CACHE)
+        self.identity = Identity()
+        self.work = tempfile.TemporaryDirectory(prefix='dracula-http-')
         self.directory = Path(self.work.name)
     def close(self):
         self._auth = None
@@ -47,41 +49,29 @@ class Device:
 
     def _exchange(self, path, data=None):
         """Internal transport; public reads and owned-session auth flows validate paths."""
-        if os.environ.get('DRACULA_HTTP_TRANSPORT')=='stdlib':
-            from .stdlib_http import exchange
-            return exchange(self,path,data)
-        headers=self.directory/'headers'
-        body=self.directory/'body'
-        cookies=self.directory/'cookies'
-        cmd=['curl','-q','-ksS','--noproxy','*','--tlsv1.0','--tls-max','1.0',
-             '--ciphers','DEFAULT:@SECLEVEL=0','--connect-timeout','5','--max-time','20',
-             '--max-filesize','8000000','-b',str(cookies),'-c',str(cookies),
-             '-D',str(headers),'-o',str(body),'-w','%{http_code}']
-        if data is not None:
-            cmd+=['--data-binary','@-']
-        cmd+=['https://'+self.host+path]
-        result=subprocess.run(cmd,input=data,capture_output=True,timeout=25)
-        if result.returncode:
-            raise RuntimeError('Device connection failed (curl code '+str(result.returncode)+')')
-        status=result.stdout.decode().strip()
-        if status in ('301','302','303'):
-            from email.parser import Parser
-            raw=headers.read_text().split('\n',1)[1]
-            location=Parser().parsestr(raw).get('Location','')
-            dest=urllib.parse.urlsplit(urllib.parse.urljoin('https://'+self.host,location))
-            expected='/cgi-bin/webcgi/main' if data is not None else '/cgi-bin/webcgi/login'
-            if path in ('/cgi-bin/webcgi/login','/cgi-bin/webcgi/unlock','/cgi-bin/webcgi/logout') and dest.hostname==self.host and dest.path==expected:
-                return b''
-            raise RuntimeError('Device session unavailable; redirect to '+dest.path)
-        if status!='200':
-            raise RuntimeError('Device HTTP '+status)
-        return body.read_bytes()
+        from .stdlib_http import exchange
+        self.identity.require_valid()
+        data = exchange(self,path,data)
+        if path == '/cgi-bin/webcgi/sysinfo':
+            self.identity.observe(data)
+        return data
+
+    def verify_identity(self):
+        try:
+            self.request('/cgi-bin/webcgi/sysinfo')
+            self.identity.record()
+        except IdentityError:
+            raise
+        except Exception:
+            self.identity.failure = IdentityError('unavailable')
+            raise self.identity.failure from None
 
     def login(self, user, password):
         self._auth = None
         self.request('/cgi-bin/webcgi/login', urllib.parse.urlencode({'user':user,'password':password}).encode())
         self.request('/cgi-bin/webcgi/main')
         self._auth = (user, password)
+        self.verify_identity()
 
     def logout(self):
         """End only the session identified by this authenticated cookie, not an arbitrary ID.
@@ -89,6 +79,13 @@ class Device:
         DRAC 5's /logout redirect can leave its token usable. Its native session
         page supplies mysidIndex, allowing a verified close of our own login.
         """
+        if self.identity.failure:
+            # Only end our own authenticated login after a tag review. Keep enforcing
+            # its exact TLS pin for cleanup and never unlock a failed session.
+            if self.identity.failure.kind == 'certificate' or not self._auth:
+                return
+            self.identity = Identity({'fingerprint':self.identity.fingerprint})
+            self._auth = (self._auth[0], None)
         closed_redirects=(
             'Device session unavailable; redirect to /cgi-bin/webcgi/timeout',
             'Device session unavailable; redirect to /cgi-bin/webcgi/login',
@@ -101,7 +98,7 @@ class Device:
                 return  # The original token has already expired or been invalidated.
             if str(exc) not in (
                 'Device session unavailable; redirect to /cgi/unlock.html',
-                'Device session unavailable; redirect to /cgi-bin/webcgi/unlock') or not self._auth:
+                'Device session unavailable; redirect to /cgi-bin/webcgi/unlock') or not self._auth or self._auth[1] is None:
                 raise
             # Unlock the same expired token; never allocate a second cleanup login.
             self._exchange('/cgi-bin/webcgi/unlock', urllib.parse.urlencode({'password':self._auth[1]}).encode())
@@ -195,12 +192,12 @@ def setup_java():
     return java
 
 
-def main(argv=None, credentials=None):
+def main(argv=None, credentials=None, identity=None):
     p=argparse.ArgumentParser(description='DRAC 5 console, input starts off; Linux x86 portable Java 8')
     p.add_argument('host', nargs='?')
     p.add_argument('--user', default='root')
     p.add_argument('--verbose', action='store_true', help='Print redacted viewer diagnostics after closing')
-    p.add_argument('--legacy-tls', action='store_true', help='Opt in to device-only TLS 1.0 without certificate verification')
+    p.add_argument('--legacy-tls', action='store_true', help='Opt in to device-only TLS 1.0 with certificate continuity checks')
     p.add_argument('--setup', action='store_true', help='Download and verify private 32-bit Java 8 only')
     p.add_argument('--interactive', action='store_true', help='Offer keyboard/mouse control and the original vendor menus; input starts disabled')
     p.add_argument('--inspect', action='store_true', help='Read KVM configuration without allocating a console ticket')
@@ -218,14 +215,29 @@ def main(argv=None, credentials=None):
     java=CACHE/'runtime32'/JAVA_NAME/'bin/java'
     if not args.inspect and not java.exists():
         p.error('Run with --setup first')
+    if not args.inspect:
+        from .viewer_sandbox import command,require_landlock
+        require_landlock()
     device=Device(args.host)
     if credentials is not None:
+        device.identity=Identity(identity)
         args.user,password=credentials
     else:
         password=getpass.getpass('DRAC password: ')
     ticket=''
     try:
-        device.login(args.user,password)
+        if credentials is None:
+            # Standalone launcher has no persistent profile. Require interactive
+            # verification on every invocation, before the first HTTP request.
+            try:device.login(args.user,password)
+            except IdentityError as error:
+                if error.kind!='certificate':raise
+                fingerprint=error.candidate['fingerprint']
+                if input(f'Verify {device.host} SHA-256 {fingerprint}. Type TRUST to send credentials: ')!='TRUST':raise
+                device.identity=Identity(approved=error.candidate)
+                device.login(args.user,password)
+        else:
+            device.login(args.user,password)
         del password
         config=xml_properties(device.request('/cgi-bin/webcgi/vkvmconfig'))
         if config.get('Enabled')!='1':
@@ -257,8 +269,11 @@ def main(argv=None, credentials=None):
         env['DRACULA_INPUT_CAPABLE']='1' if args.interactive else '0'
         sources=sorted((ROOT/'launcher/java').glob('*.java'))
         subprocess.run([str(compiler),'-cp',str(jar),'-d',str(classes),*[str(s) for s in sources]],env=env,check=True)
-        subprocess.run([str(java),'-Djava.awt.headless=true','-cp',str(classes)+os.pathsep+str(jar),'dracula.ReadOnlySelfTest'],cwd=CACHE,env=env,check=True,timeout=20,stdout=subprocess.DEVNULL)
-        subprocess.run([str(java),'-Djava.awt.headless=true','-cp',str(classes)+os.pathsep+str(jar),'dracula.ConsoleControlSelfTest'],cwd=CACHE,env=env,check=True,timeout=20,stdout=subprocess.DEVNULL)
+        with tempfile.TemporaryDirectory(prefix='dracula-check-') as work:
+            for entry in ('dracula.ReadOnlySelfTest','dracula.ConsoleControlSelfTest'):
+                cmd=command(java,classes,jar,ROOT/'launcher/legacy-java.security',work,entry)
+                subprocess.run(cmd,cwd=work,env=dict(env,HOME=work,TMPDIR=work),check=True,
+                               timeout=20,stdout=subprocess.DEVNULL)
         device.request('/cgi-bin/webcgi/vkvmload?cat=C00&tab=T05&id=P07')
         props=xml_properties(device.request('/cgi-bin/webcgi/vkvm?state=0'))
         jnlp=device.request('/cgi-bin/webcgi/vkvmjnlp?id=1')
@@ -275,10 +290,11 @@ def main(argv=None, credentials=None):
             raise ValueError('Console ports disagree between status and launch descriptor')
         launch=['title=DRACula View Only','ip='+device.host,'user='+ticket,'passwd=',
                 'kmport='+ports[0],'vport='+ports[1],'apcp=0','version=1','sslv3=1']
-        cmd=[str(java),'-Djava.security.properties='+str(ROOT/'launcher/legacy-java.security'),'-cp',str(classes)+os.pathsep+str(jar),'dracula.ReadOnlyViewer']
-        with tempfile.TemporaryDirectory(prefix='session-',dir=CACHE) as work:
+        with tempfile.TemporaryDirectory(prefix='dracula-session-') as work:
+            env.update(HOME=work,TMPDIR=work)
+            cmd=command(java,classes,jar,ROOT/'launcher/legacy-java.security',work,'dracula.ReadOnlyViewer')
             with open(Path(work)/'viewer.log','w+') as log:
-                proc=subprocess.Popen(cmd[:1]+['-Duser.home='+work]+cmd[1:],cwd=work,env=env,stdin=subprocess.PIPE,stdout=log,stderr=subprocess.STDOUT,text=True)
+                proc=subprocess.Popen(cmd,cwd=work,env=env,stdin=subprocess.PIPE,stdout=log,stderr=subprocess.STDOUT,text=True)
                 timed_out=False
                 try:
                     proc.communicate('\t'.join(launch)+'\n',timeout=args.seconds or None)
@@ -306,9 +322,11 @@ def main(argv=None, credentials=None):
             if not timed_out and proc.returncode != 0:
                 raise RuntimeError('Viewer exited unsuccessfully')
     finally:
-        try: device.logout()
+        try:
+            if device._auth:device.logout()
+        except IdentityError:raise
         except Exception: print('Logout unconfirmed; device session will expire.',file=sys.stderr)
-        device.close()
+        finally:device.close()
 
 if __name__=='__main__':
     try: main()

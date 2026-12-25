@@ -1,4 +1,64 @@
-# AI disclosure for the 0.1.4 release
+# AI disclosure
+
+## 0.1.5 release
+
+Updated the published image and desktop download references, upgrade guidance
+and release notes. Rechecked dependencies and prepared the release artifacts.
+
+```text
+AI-Agent: Codex
+AI-Model-Version: GPT 6.3 Astra, Extra High
+AI-Inference-Date: 2026-12-25T11:37:40-06:00
+```
+
+## 0.1.5 powered-on KVM validation
+
+Recorded the authorized power-on, view-only boot video and session checks
+for the Docker and desktop candidates.
+
+```text
+AI-Agent: Codex
+AI-Model-Version: GPT 6.3 Astra, Extra High
+AI-Inference-Date: 2026-12-25T10:25:48-06:00
+```
+
+## 0.1.5 view-only KVM validation
+
+Recorded the desktop and Docker console checks and the limits of the
+powered-off test in the release validation notes.
+
+```text
+AI-Agent: Codex
+AI-Model-Version: GPT 6.3 Astra, Extra High
+AI-Inference-Date: 2026-12-25T07:19:47-06:00
+```
+
+## 0.1.5 security improvements
+
+The author supplied the model and reasoning level. This work updates controller
+identity checks, credential binding, IPMI policy, console isolation, activity
+records, dependencies, both interfaces, tests and release documentation.
+
+```text
+AI-Agent: Codex
+AI-Model-Version: GPT 6.3 Astra, Extra High
+AI-Inference-Date: 2026-12-24T22:33:04-06:00
+```
+
+## 0.1.5 security review and deployment guidance
+
+The author supplied the model and reasoning level. This contribution documents
+the 0.1.4 security review, updates deployment and compatibility guidance, passes
+proxy settings through the release Compose example and adds origin, cookie
+and secure WebSocket regression tests.
+
+```text
+AI-Agent: Codex
+AI-Model-Version: GPT 6.3 Astra, Extra High
+AI-Inference-Date: 2026-12-24T22:07:32-06:00
+```
+
+## 0.1.4 release
 
 The model and complexity were supplied by the author from the app setting.
 This contribution adds the author-approved compatibility, independence

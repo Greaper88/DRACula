@@ -6,6 +6,7 @@ import hashlib
 import re
 from xml.etree import ElementTree as ET
 from .launcher import Device
+from .identity import IdentityError
 from .field_schema import field_spec
 
 @dataclass(frozen=True)
@@ -72,7 +73,7 @@ class StatusDevice(Device):
             self.login(*self._credentials)
             return super().request(path)
     def close(self):
-        if self._credentials:
+        if self._credentials or self._auth:
             try:super().logout()
             except Exception:pass
             self._credentials=None
@@ -188,6 +189,7 @@ def fetch_page(device,page,*,detailed=False):
                 group=label(endpoint)+((' / '+row.group) if row.group else '')
                 if detailed:rows.append(FieldRow(group,row.field,row.value,row.kind,row.checked,row.changeability,row.evidence,row.key,row.edit))
                 else:rows.append((group,row.field,row.value))
+        except IdentityError:raise
         except Exception as exc:
             errors.append(endpoint+': '+str(exc))
     return rows,errors

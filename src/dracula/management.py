@@ -7,17 +7,28 @@ and supplies standard BMC status/power. Future Redfish adapters belong here, not
 in either UI. A failed write is never routed to a second adapter.
 """
 from .configuration import ConfigEditor
-from .ipmi import IpmiAdapter
+from .ipmi import IpmiAdapter,LABELS
+from .identity import IdentityError
 from .power import Drac5Power,PowerController
 from .status import BY_KEY,fetch_page,FieldRow
 from .ipmi import READS
 from .sol import available as sol_available
 
 class ManagementSession:
-    def __init__(self,device,user,password):
-        self.device=device;self.ipmi=IpmiAdapter(device.host,user,password);self.http_ready=False;self.source='Unavailable';self.closed=False
-        try:device.login(user,password);self.http_ready=True;self.source='DRAC HTTP'
+    def __init__(self,device,user,password,policy="encrypted",ipmi_only=False,allow_fallback=True):
+        self.device=device;self.ipmi=IpmiAdapter(device.host,user,password,policy);self.http_ready=False;self.source='Unavailable';self.closed=False
+        try:
+            if not ipmi_only:
+                try:
+                    device.login(user,password)
+                    self.http_ready=True
+                    self.source='DRAC HTTP'
+                except IdentityError:raise
+                except Exception:
+                    if not allow_fallback:raise
         except Exception:
+            device.close();self.ipmi.close();raise
+        if not self.http_ready:
             try:self.ipmi.probe();self.source='IPMI'
             except Exception:
                 device.close();self.ipmi.close();raise RuntimeError('Neither DRAC HTTP nor IPMI could authenticate with the saved credentials.') from None
@@ -33,7 +44,9 @@ class ManagementSession:
         return self._sol_access
     def capabilities(self):
         sol=bool(self.sol_access())
-        if self.http_ready:return {'pages':list(BY_KEY),'kvm':True,'settings':True,'source':'DRAC HTTP','sol':sol}
+        transport={'ipmi_transport':self.ipmi.transport_label,
+                   'sol_transport':LABELS.get(self._sol_access[0],'') if sol else ''}
+        if self.http_ready:return {**transport,'pages':list(BY_KEY),'kvm':True,'settings':True,'source':'DRAC HTTP','sol':sol}
         if self._ipmi_pages is None:
             self._ipmi_pages=['power']
             for key in READS:
@@ -42,7 +55,7 @@ class ManagementSession:
                     rows,errors=self.ipmi.page(key)
                     if rows and not errors:self._ipmi_pages.append(key)
                 except Exception:pass
-        return {'pages':self._ipmi_pages,'kvm':False,'settings':False,'source':'IPMI','sol':sol}
+        return {**transport,'pages':self._ipmi_pages,'kvm':False,'settings':False,'source':'IPMI','sol':sol}
     def page(self,key):
         self.power_model=None
         if key=='power':
@@ -57,6 +70,7 @@ class ManagementSession:
                 else:rows,errors=fetch_page(self.device,page,detailed=True)
                 if not errors:self.source='DRAC HTTP';return rows,errors
                 if rows:self.source='DRAC HTTP';return rows,errors
+            except IdentityError:raise
             except Exception:pass
             self.http_ready=False
         try:

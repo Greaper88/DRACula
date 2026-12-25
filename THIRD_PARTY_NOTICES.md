@@ -16,18 +16,19 @@ or its subsidiaries.
 
 ## Web image and Python packages
 
-Direct dependencies are pinned in [requirements.txt](apps/web/requirements.txt).
+Runtime dependencies are pinned in [requirements.txt](apps/web/requirements.txt).
 Their upstream license texts and metadata are retained with the installed
 packages in the image. The Debian base image and system libraries retain their
 package copyright files under `/usr/share/doc`.
 
 | Direct runtime dependency | Version | Upstream license |
 | --- | --- | --- |
-| FastAPI | 0.118.0 | MIT |
-| Uvicorn | 0.38.0 | BSD-3-Clause |
-| websockets | 15.0.1 | BSD-3-Clause |
-| cryptography | 46.0.5 | Apache-2.0 OR BSD-3-Clause |
-| Pillow | 12.1.1 | MIT-CMU |
+| FastAPI | 0.168.4 | MIT |
+| Starlette | 1.11.2 | BSD-3-Clause |
+| Uvicorn | 0.58.0 | BSD-3-Clause |
+| websockets | 17.4 | BSD-3-Clause |
+| cryptography | 51.0.1 | Apache-2.0 OR BSD-3-Clause |
+| Pillow | 13.0.0 | MIT-CMU |
 | python-xlib | 0.33 | LGPLv2+ (as declared by the package) |
 | pyte | 0.8.2 | LGPLv3 |
 | wcwidth | 0.2.14 | MIT |

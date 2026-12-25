@@ -3,6 +3,7 @@
 """Shared target-bound, single-use confirmation for power capabilities."""
 import secrets,time
 from urllib.parse import urlencode
+from .identity import IdentityError
 from .configuration import ConfigError,parse
 
 ACTIONS=(('on','Power on'),('off','Power off'),('cycle','Power cycle'),('reset','Reset'),('soft','Graceful shutdown'))
@@ -30,9 +31,11 @@ class PowerController:
         states={}
         if self.http:
             try:states['DRAC HTTP']=(*self.http.power_status(),self.http)
+            except IdentityError:raise
             except Exception:pass
         # Probe IPMI for graceful shutdown, or for all controls if HTTP is down.
         try:states['IPMI']=(*self.ipmi.power_status(),self.ipmi)
+        except IdentityError:raise
         except Exception:pass
         primary=states.get('DRAC HTTP')
         if not primary or primary[0]=='UNKNOWN':primary=states.get('IPMI',('UNKNOWN',False,None))
@@ -60,7 +63,7 @@ class PowerController:
         self.plans={k:v for k,v in self.plans.items() if v[0]>time.monotonic()}
         self.plans[token]=(time.monotonic()+120,owner,self.host,action,model,bindings[action])
         warning=('Requires a running OS with ACPI shutdown support. No forced shutdown will follow.' if action=='soft' else 'This may interrupt the running machine and cause unsaved data to be lost.' if action in ('off','cycle','reset') else 'This will turn on the selected machine.')
-        return {'token':token,'target':self.host,'page':'Power','expires_in':120,'warning':warning+' No automatic retry will be attempted.','changes':[{'group':'Power','field':label,'before':model['state'],'after':label+' via '+bindings[action].name}]}
+        return {'token':token,'target':self.host,'page':'Power','expires_in':120,'warning':warning+' No automatic retry will be attempted.','changes':[{'group':'Power','field':label,'before':model['state'],'after':label+' via '+bindings[action].name+((' · '+bindings[action].transport_label) if getattr(bindings[action],'transport_label',None) else '')}]}
     def cancel(self,token,owner):
         if token in self.plans and self.plans[token][1]==owner:self.plans.pop(token)
     def confirm(self,token,owner,confirmed):
@@ -68,13 +71,17 @@ class PowerController:
         if confirmed is not True or not plan or plan[1]!=owner:raise ConfigError('A matching explicit power confirmation is required.')
         self.plans.pop(token);expiry,_,host,action,before,adapter=plan
         if time.monotonic()>expiry or host!=self.host or adapter.host!=host:raise ConfigError('Power review expired or the selected device changed.')
+        if isinstance(self.http,Drac5Power) and before['source']=='DRAC HTTP':
+            self.http.device.verify_identity()
         current,bindings=self._read()
         if not self._same(before,current) or bindings.get(action) is not adapter:raise ConfigError('Power state, permissions or transport changed. Refresh and review again.')
         try:adapter.submit_power(action)
+        except IdentityError:raise
         except Exception:return {'status':'unknown','message':'Power command outcome is unknown. Check current status/KVM before trying again. No retry was attempted.','verified_operations':0}
         self.snapshot=None
         if action in ('on','off'):
             try:state,_=adapter.power_status()
+            except IdentityError:raise
             except Exception:state='UNKNOWN'
             if state==('ON' if action=='on' else 'OFF'):return {'status':'verified','message':'Power '+state.lower()+' verified.','verified_operations':1}
         return {'status':'submitted','message':'Power request submitted. Refresh status or watch KVM to verify completion. No retry will be attempted.','verified_operations':0}

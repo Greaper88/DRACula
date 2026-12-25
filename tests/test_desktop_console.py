@@ -39,14 +39,15 @@ class DesktopConsoleTests(unittest.TestCase):
     def test_managed_bridge_dispatches_saved_credentials_to_shared_session(self):
         from dracula import manager_bridge
         data=''.join(base64.b64encode(s.encode()).decode()+'\n' for s in ('192.0.2.252','root','synthetic'))
-        with patch('sys.argv',['bridge','--console-managed']),patch('sys.stdin',io.StringIO(data)),patch('dracula.manager_bridge.signal.signal'),patch('dracula.desktop_console.run') as run:
+        with tempfile.TemporaryDirectory() as tmp,patch.object(manager_bridge,'CACHE',Path(tmp)),patch('sys.argv',['bridge','--console-managed']),patch('sys.stdin',io.StringIO(data)),patch('dracula.manager_bridge.signal.signal'),patch('dracula.desktop_console.run') as run:
             manager_bridge.main();self.assertEqual(run.call_args.args[:3],('192.0.2.252','root','synthetic'))
     def test_user_close_shows_closing_and_never_queues_reconnect(self):
         session=ConsoleSession('test','desktop');session.stop_on_close=True
         session.viewer=Mock();session.viewer.poll.return_value=None
         with tempfile.TemporaryDirectory() as directory:
             session.directory=Mock();session.directory.name=directory
-            (Path(directory)/'viewer-state').write_text('closed')
+            (Path(directory)/'control').mkdir()
+            (Path(directory)/'control'/'viewer-state').write_text('closed')
             with patch.object(session,'_launch') as launch,patch.object(session,'_terminate') as terminate:
                 session._tick(10);self.assertEqual(session.state,'closing')
                 self.assertFalse(session.shutdown.is_set());terminate.assert_not_called()

@@ -1,26 +1,39 @@
-DRACula v0.1.4 adds Serial over LAN to the desktop and web apps.
+# DRACula 0.1.5 security update
 
-**Open SOL** appears beside **Open KVM** when the selected controller reports
-enabled SOL over encrypted IPMI 2.0. The terminal starts in view-only mode and
-offers an explicit keyboard input switch. Close the terminal to release the
-session it opened.
+The desktop and Docker builds now check each DRAC HTTPS certificate and
+remember the reported server service tag. Both apps show recent activity and
+offer per-device IPMI security settings.
 
-On a Dell DRAC 5, the local web and desktop builds received live serial text.
-The web console received BIOS POST output and reopened after closing. A separate
-live test verified Down and Up in BIOS Setup, with the original row restored and
-settings left alone. Offline tests cover capability detection, terminal rendering,
-input gating, authentication boundaries and worker cleanup.
+## Get the preview
 
-Both apps now have an About dialog with the same independence and trademark
-notice as the README and third-party notices.
+- **Desktop** — Download [DRACula-0.1.5.jar](https://github.com/Greaper88/DRACula/releases/download/v0.1.5/DRACula-0.1.5.jar)
+  and verify it against [SHA256SUMS](https://github.com/Greaper88/DRACula/releases/download/v0.1.5/SHA256SUMS).
+  Launch with Java 17 or newer.
+- **Docker** — Use `ghcr.io/greaper88/dracula:0.1.5` on Linux AMD64.
+  See the [Compose configuration](https://github.com/Greaper88/DRACula/blob/v0.1.5/compose.release.yaml)
+  and [dashboard setup](https://github.com/Greaper88/DRACula/blob/v0.1.5/README.md#web-app-published-docker-image).
+  The container downloads its private Java runtime on first start.
 
-- **Desktop** — Download `DRACula-0.1.4.jar` and launch it with Java 17 or later.
-- **Docker** — Use `ghcr.io/greaper88/dracula:0.1.4` on Linux AMD64.
-- The release includes a source archive and SHA-256 checksums.
+## Before upgrading
 
-Desktop SOL requires a POSIX backend with `ipmitool` on PATH. Docker includes
-the helper. BIOS or operating system serial redirection must be configured
-on the managed server for the terminal to display output. See the desktop and
-web setup guides for details.
+- Back up the web data and credential key separately, or the desktop manager
+  directory. New saved credentials are bound to the device and account. Older
+  versions cannot read the updated format. Restore matching backups to roll back.
+- Use a Linux x86-64 host with Landlock ABI 3 or later for DRAC 5 KVM. Other
+  management features do not require Landlock. The viewer still requires
+  compatible 32-bit libraries and the supported legacy device profile.
+- Verify the first fingerprint independently on each installation. On login,
+  check the tag in **Manage devices → Edit** against inventory. A changed
+  certificate stops authentication. A changed tag needs a separate approval.
+  Cancelling either keeps the previous pairing. KVM retries stop on mismatch.
+- IPMI defaults to encrypted suites 17 and 3. Choose **IPMI only** to skip
+  DRAC HTTPS or select suite 17 only for compatible devices. Enable legacy
+  unencrypted LAN only on an isolated network if the device requires it.
+- Check **Manage devices → Activity** for recent events. The Docker backend
+  closes shared status connections on final sign-out. It limits request sizes,
+  redacts validation errors and uses updated web dependencies.
 
-[Set up Dell DRAC 5 KVM and Serial over LAN on a PowerEdge 1950](https://github.com/Greaper88/DRACula/blob/v0.1.4/docs/drac5-kvm-sol.md)
+Keep management traffic isolated. For remote administration use a VPN or an
+MFA gateway and [HTTPS with secure WebSockets](https://github.com/Greaper88/DRACula/blob/v0.1.5/docs/https.md).
+See the [security limits](https://github.com/Greaper88/DRACula/blob/v0.1.5/SECURITY.md)
+for remaining risks and the dependency review.

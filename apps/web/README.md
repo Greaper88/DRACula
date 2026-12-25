@@ -6,7 +6,7 @@ This preview targets **Linux AMD64**. ARM64 is not validated.
 
 ## Published image
 
-Use `ghcr.io/greaper88/dracula:0.1.4` with the copyable configuration in the
+Use `ghcr.io/greaper88/dracula:0.1.5` with the copyable configuration in the
 [root README](../../README.md#web-app-published-docker-image), or
 [compose.release.yaml](../../compose.release.yaml). Run the password-setup command
 there before starting. No checkout or local image build is needed.
@@ -39,36 +39,39 @@ DRACULA_PORT=8790 ./apps/web/start.sh
 The app needs connectivity from its container to each selected management
 controller. Native IPMI access uses `ipmitool`, which is included in the image.
 
-## Access from your LAN
+In 0.1.5 builds, verify the first DRAC certificate fingerprint before signing
+in. **Manage devices → Edit** displays the saved fingerprint and tag and
+offers IPMI security choices. **IPMI only** skips HTTPS. **Activity** displays
+recent events. The host must support Linux Landlock ABI 3 or later for KVM.
+See the [upgrade notes](../../docs/RELEASE_NOTES.md) before switching versions.
 
-The default host binding is loopback. For remote browser access, use a TLS reverse
-proxy on a trusted management network. Forward WebSocket upgrades and preserve
-the original Host header. Set the public origin and secure-cookie option before
-starting:
+## Remote access
 
-```sh
-DRACULA_PUBLIC_ORIGIN=https://management.example.com \
-DRACULA_SECURE_COOKIES=1 ./apps/web/start.sh
-```
+The container serves HTTP. Keep the loopback host binding and use a same-host
+TLS reverse proxy for remote access. Follow the [HTTPS and secure WebSocket
+guide](../../docs/https.md) for the published image or a source build, including
+the exact origin, Secure cookie, VPN and proxy settings. The two environment
+settings alone do not enable TLS. Only the source Compose file supports
+`DRACULA_BIND` and `DRACULA_PORT`.
 
-`DRACULA_BIND` selects the Docker host bind address. A proxy in another container
-must have a route to DRACula; loopback publishing alone does not connect two
-containers. The dashboard is single-admin and intended for a trusted LAN, not
-direct exposure to the public Internet. Device certificate pinning is not yet
-implemented; [security notes](../../SECURITY.md) explain the legacy TLS boundary.
+All dashboard sessions share one administrator's device list and status
+connections. Review the [security limits](../../SECURITY.md) before deployment.
 
 ## Persistent data
 
 | Compose volume | Contents |
 | --- | --- |
-| `dracula-data` | Dashboard password hash and profiles with encrypted device passwords |
+| `dracula-data` | Dashboard password hash, profiles, encrypted passwords, trust records and activity |
 | `dracula-keys` | Independent device-credential encryption key |
-| `dracula-cache` | Downloaded Java, viewer cache and temporary console workers |
+| `dracula-cache` | Downloaded Java and verified viewer cache |
 
 Compose prefixes volume names with the project name. Keep the data and key
-volumes together when backing up or migrating. Losing the key makes saved device
-passwords unrecoverable. The browser never receives those credentials, DRAC
-cookies, JNLP tickets or direct device URLs. Desktop profiles are separate.
+volumes available for recovery, with separate access controls and encrypted
+backups. Losing the key makes saved device passwords unrecoverable. Treat the
+cache as sensitive and exclude it from routine backups. The browser submits
+new passwords during profile entry. Profile reads return device addresses,
+usernames and a saved-password flag. DRAC cookies and JNLP tickets stay on
+the server. Desktop profiles are separate.
 
 ```sh
 docker compose logs -f
@@ -89,7 +92,7 @@ Build the normal runtime-free image:
 
 ```sh
 docker build --platform linux/amd64 -f apps/web/Dockerfile \
-  --build-arg BUNDLE_JAVA=false -t dracula-web:0.1.4 .
+  --build-arg BUNDLE_JAVA=false -t dracula-web:0.1.5 .
 ```
 
 For a private deployment that needs Java included in its image:
@@ -107,8 +110,8 @@ The project image is published to GitHub Container Registry. To publish a
 separate image under your own registry, replace the placeholder and tag:
 
 ```sh
-docker tag dracula-web:0.1.4 YOUR_REGISTRY/dracula-web:0.1.4
-docker push YOUR_REGISTRY/dracula-web:0.1.4
+docker tag dracula-web:0.1.5 YOUR_REGISTRY/dracula-web:0.1.5
+docker push YOUR_REGISTRY/dracula-web:0.1.5
 ```
 
 To run a published image, replace the Compose service's `image` and remove its

@@ -6,8 +6,10 @@ from .status import FieldRow
 
 class IpmiError(RuntimeError):pass
 
-# Try authenticated/encrypted RMCP+ first, then legacy authenticated LAN.
+# Legacy LAN requires an explicit per-profile opt-in.
 TRANSPORTS=(('-I','lanplus','-C','17'),('-I','lanplus','-C','3'),('-I','lan','-A','MD5'))
+POLICIES={'strict':TRANSPORTS[:1], 'encrypted':TRANSPORTS[:2], 'legacy':TRANSPORTS}
+LABELS=dict(zip(TRANSPORTS,('RMCP+ suite 17','RMCP+ suite 3','LAN MD5 · unencrypted')))
 READS={'overview':('mc','info'),'rac':('mc','info'),'power':('chassis','status'),
        'sel':('sel','elist'),'fans':('sdr','type','Fan'),'temperatures':('sdr','type','Temperature'),
        'voltages':('sdr','type','Voltage'),'supplies':('sdr','type','Power Supply'),
@@ -16,13 +18,19 @@ POWER={'on':'on','off':'off','reset':'reset','cycle':'cycle','soft':'soft'}
 
 class IpmiAdapter:
     name='IPMI'
-    def __init__(self,host,user,password):
+    def __init__(self,host,user,password,policy='encrypted'):
+        self.transports=POLICIES[policy]
         self.host=str(ipaddress.IPv4Address(host));self.user=user;self.password=password
         self.transport=None;self.privilege=None;self.failed_until=0
+    @property
+    def transport_label(self):
+        return LABELS.get(self.transport,'')
     def command(self,command,transport=None,privilege=None):
+        if (transport or self.transport) not in self.transports:
+            raise IpmiError('Transport is disabled by this device policy.')
         binary=shutil.which('ipmitool')
         if not binary:raise IpmiError('IPMI requires ipmitool on the backend host.')
-        env=os.environ.copy();env.pop('IPMITOOL_PASSWORD',None);env['IPMI_PASSWORD']=self.password;env['LC_ALL']='C'
+        env={'PATH':os.defpath,'IPMI_PASSWORD':self.password,'LC_ALL':'C'}
         # -R 1 bounds the command response loop to its initial attempt. Never use
         # -R 0 (interpreted as default retries). No application retry after writes.
         args=[binary,* (transport or self.transport),'-H',self.host,'-U',self.user,'-E','-L',privilege or self.privilege,'-N','2','-R','1',*command]
@@ -38,7 +46,7 @@ class IpmiAdapter:
         """Find enabled SOL over an authenticated, encrypted IPMI 2.0 transport."""
         if not shutil.which('ipmitool'):
             return None
-        transports = [transport for transport in TRANSPORTS if transport[1] == 'lanplus']
+        transports = [transport for transport in self.transports if transport[1] == 'lanplus']
         if self.transport in transports:
             transports.remove(self.transport)
             transports.insert(0, self.transport)
@@ -57,7 +65,7 @@ class IpmiAdapter:
         if time.monotonic()<self.failed_until:raise IpmiError('IPMI is unavailable; retry after a minute.')
         if not shutil.which('ipmitool'):raise IpmiError('IPMI requires ipmitool on the backend host.')
         for privilege in ('ADMINISTRATOR','USER'):
-            for transport in TRANSPORTS:
+            for transport in self.transports:
                 try:
                     state=self._parse_state(self._run(('chassis','power','status'),transport,privilege))
                     self.transport=transport;self.privilege=privilege;return state

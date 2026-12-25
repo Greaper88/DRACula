@@ -8,10 +8,11 @@ from dracula.web_worker import ConsoleWorker,RETRY_DELAYS
 class ConsoleReconnectTests(unittest.TestCase):
     def setUp(self):
         self.worker=ConsoleWorker('test','owner');self.work=tempfile.TemporaryDirectory()
+        (Path(self.work.name)/'control').mkdir()
         self.worker.directory=self.work;self.worker.env={};self.worker.log=Mock()
         self.worker._terminate=Mock()
     def tearDown(self):self.work.cleanup()
-    def state(self,value):(Path(self.work.name)/'viewer-state').write_text(value)
+    def state(self,value):(Path(self.work.name)/'control'/'viewer-state').write_text(value)
     def process(self,code=None):
         proc=Mock();proc.poll.return_value=code;return proc
     def test_healthy_console_does_not_reauthenticate_after_web_timeout(self):
@@ -34,15 +35,15 @@ class ConsoleReconnectTests(unittest.TestCase):
         w._tick(40);w._terminate.assert_called_once();self.assertIsNone(w.viewer)
     def test_each_launch_loads_current_saved_credentials_and_clears_stale_state(self):
         w=self.worker
-        w.credentials=Mock(side_effect=[({'address':'192.0.2.252','username':'first'},'old'),({'address':'192.0.2.252','username':'second'},'new')])
+        w.credentials=Mock(side_effect=[({'address':'192.0.2.252','username':'first','identity':{'fingerprint':'a'*64}},'old'),({'address':'192.0.2.252','username':'second','identity':{'fingerprint':'b'*64}},'new')])
         with patch('dracula.console_session.subprocess.Popen',side_effect=[self.process(),self.process()]) as spawn:
             self.state('connected');w._launch()
-            self.assertFalse((Path(self.work.name)/'viewer-state').exists())
+            self.assertFalse((Path(self.work.name)/'control'/'viewer-state').exists())
             self.state('disconnected');w._launch()
             self.assertEqual(w.generation,2);self.assertEqual(w.credentials.call_count,2)
             self.assertEqual(spawn.call_args_list[0].args[0][-1],'--console')
             self.assertEqual(spawn.call_count,2)
-            self.assertFalse((Path(self.work.name)/'viewer-state').exists())
+            self.assertFalse((Path(self.work.name)/'control'/'viewer-state').exists())
     def test_backoff_is_bounded_and_stop_prevents_relaunch(self):
         w=self.worker;w.failures=len(RETRY_DELAYS);w._retry(10)
         self.assertEqual(w.state,'failed')
@@ -81,3 +82,9 @@ class ConsoleReconnectTests(unittest.TestCase):
             ConsoleSession._terminate(process)
             kill.assert_called_once_with(1234,signal.SIGKILL)
             self.assertEqual(process.wait.call_count,2)
+    def test_identity_failure_stops_automatic_reconnect(self):
+        w=self.worker;w.viewer=self.process(42);w.viewer.returncode=42
+        with patch.object(w,'_launch') as launch:
+            w._tick(20);w._tick(2000)
+            self.assertEqual(w.state,'failed');self.assertTrue(w.status()['identity_failed'])
+            launch.assert_not_called()

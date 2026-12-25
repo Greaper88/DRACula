@@ -7,6 +7,10 @@ from dataclasses import asdict
 from datetime import datetime,timezone
 import hashlib,hmac,ipaddress,json,logging,os,secrets,threading,time
 from pathlib import Path
+from typing import Literal
+from fastapi.exceptions import RequestValidationError
+from .identity import Identity,IdentityError
+from .audit import audit,recent
 from urllib.parse import urlsplit
 from anyio import CancelScope
 from cryptography.fernet import Fernet
@@ -27,12 +31,15 @@ BLOCKED={host.strip() for host in os.getenv('DRACULA_BLOCKED_HOSTS','').split(',
 COOKIE='dracula_session'
 SESSIONS={};ATTEMPTS={};CONNECTIONS={};WORKERS={}
 STORE_LOCK=threading.RLock()
+PENDING={};CONNECTING={}
 
 class Profile(BaseModel):
     name:str=Field(min_length=1,max_length=80)
     address:str
     username:str=Field(default='root',min_length=1,max_length=128)
     password:str|None=Field(default=None,max_length=4096)
+    ipmi_policy:Literal['strict','encrypted','legacy']='encrypted'
+    ipmi_only:StrictBool=False
 
 class ConfigReview(BaseModel):
     revision:str=Field(min_length=1,max_length=128)
@@ -70,7 +77,23 @@ def cipher():
     try:return Fernet((KEYS/'credentials.key').read_bytes())
     except OSError:raise HTTPException(503,'Run the local web setup command first')
 
-def public(profile):return {k:profile[k] for k in ('id','name','address','username')}|{'has_password':bool(profile.get('secret')),'settings_writable':writable(profile['address'])}
+def seal(profile, password):
+    binding=[profile[key] for key in ('id','address','username')]
+    return 'v2.'+cipher().encrypt(json.dumps([binding,password]).encode()).decode()
+
+def unseal(profile):
+    value=profile['secret']
+    if not value.startswith('v2.'):
+        # Legacy tokens encrypted just the password. Rebind at the next save/login.
+        return cipher().decrypt(value.encode()).decode()
+    binding,password=json.loads(cipher().decrypt(value[3:].encode()))
+    if binding!=[profile[key] for key in ('id','address','username')]:
+        raise HTTPException(409,'Enter the password again for this device and account.')
+    return password
+
+def public(profile):return {k:profile[k] for k in ('id','name','address','username')}|{'has_password':bool(profile.get('secret')),'settings_writable':writable(profile['address']),
+    'ipmi_policy':profile.get('ipmi_policy','encrypted'),'ipmi_only':profile.get('ipmi_only',False),
+    'identity':profile.get('identity')}
 def get_profile(identifier):
     with STORE_LOCK:
         for profile in store():
@@ -95,10 +118,15 @@ def authorized(request):
     return found
 
 class Connection:
-    def __init__(self,profile):
+    def __init__(self,profile,approved=None):
         if not profile.get('secret'):raise HTTPException(400,'Set this device’s password in Manage devices first')
         self.device=StatusDevice(profile['address']);self.lock=threading.RLock();self.closed=False;self.last=time.monotonic()
-        try:self.management=ManagementSession(self.device,profile['username'],cipher().decrypt(profile['secret'].encode()).decode())
+        self.device.identity=Identity(profile.get('identity'),approved)
+        try:
+            self.management=ManagementSession(self.device,profile['username'],unseal(profile),
+                policy=profile.get('ipmi_policy','encrypted'),ipmi_only=profile.get('ipmi_only',False),
+                allow_fallback=approved is None)
+        except (IdentityError,HTTPException):self.device.close();raise
         except Exception:self.device.close();raise HTTPException(502,'Device connection failed through DRAC HTTP and IPMI')
         self.editor=self.management.editor;self.power=self.management.power
     def page(self,key):
@@ -112,6 +140,8 @@ class Connection:
             self.closed=True;self.management.close()
 
 def disconnect_device(identifier):
+    CONNECTING.pop(identifier,None)
+    PENDING.pop(identifier,None)
     connection=CONNECTIONS.pop(identifier,None)
     if connection:connection.close()
     for key,worker in list(WORKERS.items()):
@@ -125,6 +155,10 @@ async def reap():
         for key,worker in list(WORKERS.items()):
             if worker.expired():WORKERS.pop(key,None);await asyncio.to_thread(worker.stop)
         for token in list(SESSIONS):session(token)
+        for key,pending in list(PENDING.items()):
+            if pending['expires']<time.monotonic() or not session(pending['owner']):PENDING.pop(key,None)
+        if not SESSIONS:
+            for key in list(CONNECTIONS):await asyncio.to_thread(disconnect_device,key)
 
 @asynccontextmanager
 async def lifespan(app):
@@ -137,12 +171,31 @@ async def lifespan(app):
 
 app=FastAPI(title='DRACula',docs_url=None,redoc_url=None,openapi_url=None,lifespan=lifespan)
 
+@app.exception_handler(RequestValidationError)
+async def invalid_request(request,error):
+    return JSONResponse({'detail':'Invalid request. Check required fields and lengths.'},status_code=422)
+
+@app.exception_handler(IdentityError)
+async def identity_changed(request,error):
+    identifier=request.path_params['identifier']
+    audit(DATA,'identity','blocked',get_profile(identifier)['address'])
+    await asyncio.to_thread(disconnect_device,identifier)
+    return JSONResponse({'detail':str(error),'identity_failed':True},status_code=409)
+
 @app.middleware('http')
 async def boundaries(request,call_next):
     if request.method in ('POST','PUT','PATCH','DELETE') and not origin_ok(request.headers.get('origin'),request.headers.get('host','')):
         return JSONResponse({'detail':'Same-origin requests only'},status_code=403)
-    if request.headers.get('content-length','0').isdigit() and int(request.headers.get('content-length','0'))>65536:
+    size=request.headers.get('content-length','0')
+    if not size.isascii() or not size.isdigit() or len(size)>10 or int(size)>65536:
         return JSONResponse({'detail':'Request too large'},status_code=413)
+    if request.method in ('POST','PUT','PATCH','DELETE'):
+        body=bytearray()
+        async for chunk in request.stream():
+            if len(body)+len(chunk)>65536:
+                return JSONResponse({'detail':'Request too large'},status_code=413)
+            body.extend(chunk)
+        request._body=bytes(body)
     response=await call_next(request)
     response.headers['Cache-Control']='no-store'
     response.headers['X-Content-Type-Options']='nosniff'
@@ -165,7 +218,10 @@ def login(body:Login,request:Request,response:Response):
     try:auth=json.loads((DATA/'auth.json').read_text())
     except OSError:raise HTTPException(503,'Run the local web setup command first')
     digest=hashlib.pbkdf2_hmac('sha256',body.password.encode(),bytes.fromhex(auth['salt']),250_000).hex()
-    if not hmac.compare_digest(digest,auth['hash']):raise HTTPException(401,'Incorrect dashboard password')
+    if not hmac.compare_digest(digest,auth['hash']):
+        audit(DATA,'sign-in','failed')
+        raise HTTPException(401,'Incorrect dashboard password')
+    audit(DATA,'sign-in','success')
     ATTEMPTS.pop(address,None)
     token=secrets.token_urlsafe(32);csrf=secrets.token_urlsafe(24)
     SESSIONS[token]={'expires':now+8*3600,'csrf':csrf}
@@ -177,8 +233,18 @@ async def logout(request:Request,response:Response):
     authorized(request);token=request.cookies.get(COOKIE);SESSIONS.pop(token,None)
     for key,worker in list(WORKERS.items()):
         if worker.owner==token:WORKERS.pop(key,None);await asyncio.to_thread(worker.stop)
+    if not any(session(key) for key in list(SESSIONS)):
+        for identifier in list(CONNECTIONS):await asyncio.to_thread(disconnect_device,identifier)
+    for identifier,pending in list(PENDING.items()):
+        if pending['owner']==token:PENDING.pop(identifier,None)
+    audit(DATA,'sign-out','success')
     response.delete_cookie(COOKIE)
     return {'ok':True}
+
+@app.get('/api/activity')
+def activity(request:Request):
+    authorized(request)
+    return [row for row in recent(DATA) if row['target'] not in BLOCKED]
 
 @app.get('/api/catalog')
 def catalog(request:Request):authorized(request);return [{'id':p.key,'section':p.section,'title':p.title,'actions':list(p.actions)} for p in PAGES]
@@ -194,8 +260,9 @@ def add(body:Profile,request:Request):
     with STORE_LOCK:
         profiles=store()
         if any(p['address']==address for p in profiles):raise HTTPException(409,'That address is already configured')
-        profile={'id':secrets.token_hex(12),'name':body.name,'address':address,'username':body.username,'secret':cipher().encrypt(body.password.encode()).decode() if body.password else None}
-        profiles.append(profile);persist(profiles);return public(profile)
+        profile={'id':secrets.token_hex(12),'name':body.name,'address':address,'username':body.username,'ipmi_policy':body.ipmi_policy,'ipmi_only':body.ipmi_only}
+        profile['secret']=seal(profile,body.password) if body.password else None
+        profiles.append(profile);persist(profiles);audit(DATA,'profile-add','success',address);return public(profile)
 
 @app.put('/api/devices/{identifier}')
 async def edit(identifier:str,body:Profile,request:Request):
@@ -204,28 +271,95 @@ async def edit(identifier:str,body:Profile,request:Request):
         profiles=store();profile=next((p for p in profiles if p['id']==identifier),None)
         if profile is None:raise HTTPException(404,'Device not found')
         if any(p['address']==address and p['id']!=identifier for p in profiles):raise HTTPException(409,'That address is already configured')
-        profile.update(name=body.name,address=address,username=body.username)
-        if body.password is not None:profile['secret']=cipher().encrypt(body.password.encode()).decode() if body.password else None
+        changed=(address,body.username)!=(profile['address'],profile['username'])
+        if changed and profile.get('secret') and not body.password:
+            raise HTTPException(409,'Re-enter the password for the changed address or username.')
+        if address!=profile['address']:
+            profile.pop('identity',None)
+        password=body.password
+        if password is None and profile.get('secret'):password=unseal(profile)
+        profile.update(name=body.name,address=address,username=body.username,
+                       ipmi_policy=body.ipmi_policy,ipmi_only=body.ipmi_only)
+        profile['secret']=seal(profile,password) if password else None
         persist(profiles)
     await asyncio.to_thread(disconnect_device,identifier)
+    audit(DATA,'profile-edit','success',address)
     return public(profile)
 
 @app.delete('/api/devices/{identifier}')
 async def remove(identifier:str,request:Request):
-    authorized(request);get_profile(identifier)
+    authorized(request);profile=get_profile(identifier)
+    audit(DATA,'profile-remove','success',profile['address'])
     with STORE_LOCK:persist([p for p in store() if p['id']!=identifier])
     await asyncio.to_thread(disconnect_device,identifier);return {'ok':True}
 
 @app.post('/api/devices/{identifier}/connect')
-async def connect(identifier:str,request:Request):
-    authorized(request);profile=get_profile(identifier)
+async def connect(identifier:str,request:Request,body:ConfigConfirm|None=None):
+    authorized(request)
+    owner=request.cookies[COOKIE]
+    profile=get_profile(identifier)
+    host=profile['address']
+    approved=None
+    if body is not None:
+        pending=PENDING.get(identifier)
+        if (not pending or pending['owner']!=owner or pending['profile']!=profile
+                or pending['expires']<=time.monotonic() or not body.token.isascii() or not secrets.compare_digest(pending['token'],body.token)):
+            raise HTTPException(409,'Device review expired or changed. Connect again.')
+        PENDING.pop(identifier)
+        if not body.confirmed:
+            audit(DATA,pending['kind'],'cancelled',host)
+            return {'connected':False}
+        approved=pending['candidate']
+        audit(DATA,pending['kind'],'confirmed',host)
     await asyncio.to_thread(disconnect_device,identifier)
-    CONNECTIONS[identifier]=await asyncio.to_thread(Connection,profile)
-    return {'connected':True}
+    attempt=object()
+    CONNECTING[identifier]=attempt
+    connection=None
+    def current_attempt():
+        if (CONNECTING.get(identifier) is not attempt or not session(owner)
+                or profile!=get_profile(identifier)):
+            raise HTTPException(409,'Device or session changed. Connect again.')
+    try:
+        current_attempt()
+        try:
+            connection=await asyncio.to_thread(Connection,profile,approved)
+        except IdentityError as error:
+            current_attempt()
+            if error.kind=='unavailable':
+                raise
+            token=secrets.token_urlsafe(32)
+            PENDING[identifier]={'token':token,'profile':profile,'owner':owner,'expires':time.monotonic()+120,
+                                 'candidate':error.candidate,'kind':error.kind}
+            audit(DATA,error.kind,'review',host)
+            return {'connected':False,'review':{'token':token,'address':host,'kind':error.kind,
+                'previous':profile.get('identity'),'presented':error.candidate}}
+        with STORE_LOCK:
+            current_attempt()
+            updated=dict(profile)
+            if connection.management.http_ready:
+                updated['identity']=connection.device.identity.record()
+            if not profile['secret'].startswith('v2.'):
+                updated['secret']=seal(profile,unseal(profile))
+            if updated!=profile:
+                persist([updated if p['id']==identifier else p for p in store()])
+                if updated.get('identity')!=profile.get('identity'):audit(DATA,'identity','accepted',host)
+            CONNECTIONS[identifier]=connection
+            connection=None
+        audit(DATA,'connect','success',host)
+        return {'connected':True}
+    except Exception:
+        audit(DATA,'connect','failed',host)
+        raise
+    finally:
+        if CONNECTING.get(identifier) is attempt:CONNECTING.pop(identifier,None)
+        if connection:await asyncio.to_thread(connection.close)
 
 @app.post('/api/devices/{identifier}/disconnect')
 async def disconnect(identifier:str,request:Request):
-    authorized(request);await asyncio.to_thread(disconnect_device,identifier);return {'connected':False}
+    authorized(request);profile=get_profile(identifier)
+    await asyncio.to_thread(disconnect_device,identifier)
+    audit(DATA,'disconnect','success',profile['address'])
+    return {'connected':False}
 
 @app.get('/api/devices/{identifier}/pages/{page}')
 async def page(identifier:str,page:str,request:Request):
@@ -243,6 +377,15 @@ async def page(identifier:str,page:str,request:Request):
     rows,errors,metadata=await asyncio.to_thread(read)
     return metadata|{'rows':[asdict(row) for row in rows],'errors':errors,'updated':datetime.now(timezone.utc).isoformat(),'read_only':not any(row.edit is not None for row in rows)}
 
+async def audited_action(event,connection,action):
+    host=connection.device.host
+    try:result=await asyncio.to_thread(action)
+    except Exception:
+        audit(DATA,event,'failed',host)
+        raise
+    audit(DATA,event,result['status'],host)
+    return result
+
 def settings_connection(identifier):
     profile=get_profile(identifier)
     if not writable(profile['address']):raise HTTPException(403,'Invalid configuration target')
@@ -258,8 +401,11 @@ async def review_config(identifier:str,page:str,body:ConfigReview,request:Reques
             if hasattr(connection,'management') and not connection.management.http_ready:raise HTTPException(409,'DRAC settings are unavailable on an IPMI connection')
             try:return connection.editor.review(page,body.changes,request.cookies[COOKIE],body.revision)
             except ConfigError as exc:raise HTTPException(409,str(exc))
+            except IdentityError:raise
             except Exception:raise HTTPException(502,'Settings review failed; no configuration was sent')
-    return await asyncio.to_thread(prepare)
+    result=await asyncio.to_thread(prepare)
+    audit(DATA,'settings','review',connection.device.host)
+    return result
 
 @app.post('/api/devices/{identifier}/settings/confirm')
 async def confirm_config(identifier:str,body:ConfigConfirm,request:Request):
@@ -268,12 +414,15 @@ async def confirm_config(identifier:str,body:ConfigConfirm,request:Request):
         with connection.lock:
             try:return connection.editor.confirm(body.token,request.cookies[COOKIE],body.confirmed)
             except ConfigError as exc:raise HTTPException(409,str(exc))
+            except IdentityError:raise
             except Exception:raise HTTPException(502,'Apply stopped. Check the controller before trying again.')
-    return await asyncio.to_thread(apply)
+    return await audited_action('settings',connection,apply)
 
 @app.delete('/api/devices/{identifier}/settings/review/{token}')
 def cancel_config(identifier:str,token:str,request:Request):
-    authorized(request);connection=settings_connection(identifier);connection.editor.cancel(token,request.cookies[COOKIE]);return {'ok':True}
+    authorized(request);connection=settings_connection(identifier);connection.editor.cancel(token,request.cookies[COOKIE])
+    audit(DATA,'settings','cancelled',connection.device.host)
+    return {'ok':True}
 
 @app.get('/api/devices/{identifier}/capabilities')
 async def capabilities(identifier:str,request:Request):
@@ -291,7 +440,9 @@ async def review_power(identifier:str,body:PowerReview,request:Request):
             connection.last=time.monotonic()
             try:return connection.power.review(body.action,body.revision,request.cookies[COOKIE])
             except ConfigError as exc:raise HTTPException(409,str(exc))
-    return await asyncio.to_thread(prepare)
+    result=await asyncio.to_thread(prepare)
+    audit(DATA,'power','review',connection.device.host)
+    return result
 
 @app.post('/api/devices/{identifier}/power/confirm')
 async def confirm_power(identifier:str,body:ConfigConfirm,request:Request):
@@ -301,12 +452,13 @@ async def confirm_power(identifier:str,body:ConfigConfirm,request:Request):
             connection.last=time.monotonic()
             try:return connection.power.confirm(body.token,request.cookies[COOKIE],body.confirmed)
             except ConfigError as exc:raise HTTPException(409,str(exc))
-    return await asyncio.to_thread(send)
+    return await audited_action('power',connection,send)
 
 @app.delete('/api/devices/{identifier}/power/review/{token}')
 def cancel_power(identifier:str,token:str,request:Request):
     authorized(request);connection=settings_connection(identifier)
     with connection.lock:connection.power.cancel(token,request.cookies[COOKIE])
+    audit(DATA,'power','cancelled',connection.device.host)
     return {'ok':True}
 
 @app.post('/api/devices/{identifier}/kvm')
@@ -315,17 +467,26 @@ async def start_kvm(identifier:str,request:Request):
     connection=CONNECTIONS.get(identifier)
     if connection and hasattr(connection,'management') and not connection.management.http_ready:raise HTTPException(409,'KVM is unavailable through IPMI')
     if not profile.get('secret'):raise HTTPException(400,'Set this device’s password in Manage devices first')
+    if profile.get('ipmi_only') or not (profile.get('identity') or {}).get('fingerprint'):
+        raise HTTPException(409,'Connect this device and verify its identity before opening KVM.')
     if len(WORKERS)>=2 or any(w.device_id==identifier for w in WORKERS.values()):raise HTTPException(409,'A console is already open, or all worker slots are in use')
+    from .viewer_sandbox import require_landlock
+    try:require_landlock()
+    except RuntimeError as error:raise HTTPException(503,str(error))
     from .web_worker import ConsoleWorker
     worker=ConsoleWorker(identifier,request.cookies[COOKIE])
+    worker.audit_host=profile['address']
     key=secrets.token_urlsafe(24);WORKERS[key]=worker
     def credentials():
         latest=get_profile(identifier)
-        return latest,cipher().decrypt(latest['secret'].encode()).decode()
-    try:await asyncio.to_thread(worker.start,profile,cipher().decrypt(profile['secret'].encode()).decode(),credentials)
+        if latest!=profile or not session(worker.owner):
+            raise IdentityError('unavailable')
+        return latest,unseal(latest)
+    try:await asyncio.to_thread(worker.start,profile,unseal(profile),credentials)
     except Exception:
         WORKERS.pop(key,None);await asyncio.to_thread(worker.stop)
         raise HTTPException(502,'Console worker could not start; check the server runtime and device availability')
+    audit(DATA,'kvm','opened',profile['address'])
     return {'id':key,'read_only':False,'input_enabled':False}
 
 @app.delete('/api/kvm/{key}')
@@ -370,7 +531,9 @@ async def console_stream(websocket:WebSocket,key:str):
             if connection:connection.last=time.monotonic()
             await websocket.send_json({'type':'frame-info','frame':region.id,'generation':worker.generation})
             await websocket.send_bytes(frame)
-        if session(token):await websocket.send_json({'type':'console-status','state':'failed' if worker.status()['state']=='failed' else 'expired'})
+        if session(token):
+            info=worker.status()
+            await websocket.send_json(info if info['state']=='failed' else {'type':'console-status','state':'expired'})
     async def status():
         previous=None
         while session(token):
@@ -392,6 +555,11 @@ async def console_stream(websocket:WebSocket,key:str):
         with CancelScope(shield=True):
             await asyncio.gather(receiver,sender,reporter,return_exceptions=True)
             WORKERS.pop(key,None);await asyncio.to_thread(worker.stop)
+            if isinstance(getattr(worker,'audit_host',None),str):
+                if worker.identity_failed:
+                    audit(DATA,'kvm','blocked',worker.audit_host)
+                    await asyncio.to_thread(disconnect_device,worker.device_id)
+                else:audit(DATA,'kvm','closed',worker.audit_host)
             try:await websocket.close()
             except Exception:pass
 
@@ -402,7 +570,7 @@ async def sol_stream(websocket:WebSocket,identifier:str):
         await websocket.close(code=1008)
         return
     try:
-        get_profile(identifier)
+        profile=get_profile(identifier)
     except HTTPException:
         await websocket.close(code=1008)
         return
@@ -458,6 +626,7 @@ async def sol_stream(websocket:WebSocket,identifier:str):
     try:
         await websocket.accept()
         await asyncio.to_thread(start)
+        audit(DATA,"sol","opened",profile["address"])
         tasks=[asyncio.create_task(receive()),asyncio.create_task(send())]
         done,_=await asyncio.wait(tasks,return_when=asyncio.FIRST_COMPLETED)
         for task in done:
@@ -468,6 +637,7 @@ async def sol_stream(websocket:WebSocket,identifier:str):
         except (RuntimeError, WebSocketDisconnect):
             pass
     finally:
+        audit(DATA,'sol','closed',profile['address'])
         worker.shutdown.set()
         for task in tasks:
             task.cancel()

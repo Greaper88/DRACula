@@ -1,48 +1,28 @@
 # Architecture
 
-Desktop UI -> local application service -> shared core -> DRAC
-Browser UI -> modern authenticated HTTPS backend -> shared core -> DRAC
+Both apps share the Python management, configuration, power and console code.
 
-The web backend owns credentials and sessions; it returns normalized status and
-opaque DRACula console session identifiers. Never relay device cookies, JNLP
-credentials, original device pages or raw launch arguments to the frontend.
+- Desktop uses a Java 17+ Swing manager and a local Python bridge. A separate
+  private 32-bit Java 8 process displays the DRAC 5 viewer on the user's desktop.
+- For remote browser use, HTTPS and WSS terminate at an
+  [operator-managed reverse proxy](https.md). The container serves HTTP and
+  WebSockets. The web backend streams JPEG frames from private Xvfb displays.
+- Both apps use `SolSession` to run `ipmitool` and render serial terminal snapshots
+  in memory. The browser receives normalized text and status over a WebSocket.
+  Input requires an explicit enable message and a connected session.
 
-Console workers run the legacy viewer in a private display/process environment.
-A modern authenticated display bridge streams output to the browser. Begin with
-an isolated Java viewer and evaluate rendering capture before choosing WebRTC or
-a framebuffer bridge. DRAC's proprietary video ports are not evidence of VNC.
-View-only access requires input blocking at the worker/transport boundary;
-hiding UI controls is insufficient. Disable clipboard and virtual media until
-separately authorized and implemented.
-
-Keep legacy cryptography confined to the worker's device connection and managed
-Java profile. The public backend uses modern TLS. Restrict workers to their
-assigned device, give sessions finite lifetimes, and clean up processes and
-sessions after disconnect. An old viewer must not receive unrestricted backend
-filesystem access. Never fetch arbitrary frontend-provided device or JAR URLs.
-
-Adapters publish capabilities with evidence and unknown/unavailable states.
-Prefer structured DRAC XML where available, then IPMI where enabled; HTTP page
-inference must report provenance and freshness. No assumption of Redfish support.
-
-Future mutation operations need a separate server-side authorization path, target
-identity, explicit approval, audit trail and operation-specific validation.
-Firmware and power controls remain unimplemented during read-only bring-up.
-
-## Runtime separation and presentation
-
-Preferred desktop direction: a modern Java manager (a compatible host JVM, with
-an optional bundled modern runtime) spawning a private 32-bit Java 8 console
-worker. A bootstrap launcher can later retrieve verified application JARs and
-runtimes. Python currently supplies bring-up tooling, not the final desktop UI.
-
-Desktop console presentation is a dedicated view-only window initially;
-embedding is optional later. Web deployments run that worker on a private display
-and expose a browser-compatible stream (for example a framebuffer bridge over
-WebSocket). Do not expose the Java protocol, device cookies, or legacy TLS to
-the browser. The web backend now streams private Xvfb workers as JPEG frames over authenticated
-WebSockets. Incoming WebSocket input is rejected, and no X server ports are exposed. A modern Java desktop manager now
-uses the shared Python bridge for status, profiles and confirmed settings.
+The backend owns saved credentials and device logins. Browser APIs return
+profile metadata, normalized status and opaque console identifiers. Keep
+device cookies, JNLP tickets, original device pages and raw launch arguments
+out of the frontend. The shared HTTPS handler checks the approved leaf
+fingerprint on each TLS socket before HTTP transmission. The authenticated
+system tag is checked on login and system information reads. Both clients
+stage certificate replacements until the tag check succeeds. The browser
+can approve only a short-lived server-side challenge bound to the profile
+snapshot and signed-in session. Desktop decisions travel on the bridge pipe.
+Viewer JVMs use a Linux Landlock filesystem allowlist. The trusted supervisor
+and helpers still share the parent account.
+See [security limits](../SECURITY.md).
 
 
 ## Implemented desktop management boundary
@@ -56,8 +36,9 @@ The KVM worker is separate and has its own bounded cleanup path.
 
 The desktop profile store separates non-secret addresses/usernames from an
 AES-GCM credential vault unlocked by the user. Saving a password is optional.
-Separate power, firmware, reset, log-clear and test-alert actions remain disabled.
-The confirmed configuration boundary below is the only settings write path.
+Power has its own confirmation flow. Firmware, controller resets, log clearing
+and test alerts remain disabled. The confirmed configuration boundary below
+is the only settings write path.
 
 
 ## Implemented web boundary
@@ -76,11 +57,12 @@ private display. The browser gets JPEG frames, never a DRAC token or cookie.
 The private Java security profile is process-scoped; normal backend/browser TLS
 is unaffected. Configured blocked hosts are rejected in target validation and omitted from the fleet. No hosts are blocked by default.
 
-A console has its own saved-credential login and does not require a live status
-connection. The worker supervisor leaves healthy Java sessions untouched by web
-login expiry. A process exit, transport-disconnect callback or private viewer
+An enrolled KVM console has its own saved-credential login and does not require a live
+status connection. Web SOL requires an existing device connection. The worker
+supervisor leaves healthy Java sessions untouched by DRAC web login expiry.
+A process exit, transport-disconnect callback or private viewer
 error dialog triggers backoff and a fresh launcher invocation, including a new
-JNLP retrieval. Only safe connection state and a generation count reach the
+JNLP retrieval. Identity failures stop retries and require manager review. Only safe connection state and a generation count reach the
 browser. Closing the browser console cancels the supervisor and its retries.
 
 The desktop's `--console-managed` bridge and the web's ConsoleWorker use the same
@@ -121,23 +103,26 @@ Both applications use `management.ManagementSession`. `StatusDevice` is the
 DRAC 5 HTTP transport, `configuration.ConfigEditor` owns vendor settings, and
 `ipmi.IpmiAdapter` independently authenticates to the BMC. HTTP login failure or
 an unavailable status page can fall back to IPMI at the same configured address
-with the saved credentials. This does not require a DRAC card. A BMC at a separate
+with the saved credentials. Identity failures stop that fallback. IPMI-only
+profiles skip DRAC login altogether. This does not require a DRAC card. A BMC at a separate
 address is a separate device profile. No address is probed without being selected.
 
-The shared capabilities response contains supported page IDs, KVM availability,
-settings availability and the active protocol. Both clients filter their navigation
+The shared capabilities response contains supported page IDs, KVM and SOL
+availability, settings availability and the active protocol. Both clients filter their navigation
 from this response. IPMI inventory reads detect available pages; unsupported
 sensor/log pages, vendor configuration and graphical KVM are hidden. The existing
 DRAC 5 adapter advertises its known page catalog. Unsupported management actions
 are hidden; supported power actions that are invalid for the current state are
-gray. SOL is a future text-console adapter, not currently implemented. Redfish is
-future work, not a dependency or part of the current implementation.
+gray. SOL requires enabled Serial over LAN and an encrypted RMCP+ transport.
+Redfish remains future work.
 
 An IPMI-only backend needs `ipmitool`; Docker installs it from Debian. Native
 installs use a system-provided executable on PATH. Passwords use only the child's
 environment, never command arguments; child diagnostics and raw status output
-are not returned to clients. Read-only probes select RMCP+ cipher 17, then cipher
-3, then legacy authenticated IPMI LAN as available. Permission-limited accounts
+are not returned to clients. For each privilege level, status probes select
+RMCP+ suite 17, then suite 3 if allowed. Legacy authenticated IPMI LAN without
+payload encryption requires an explicit opt-in and is never used for SOL.
+Power uses the selected transport. Permission-limited accounts
 may read through USER privilege; power is exposed only after an administrator
 session succeeds. Legacy compatibility stays inside the device-facing adapter.
 

@@ -15,7 +15,8 @@ remain incomplete. See [release validation](release-validation.md) for test evid
 ## Next work
 
 - Portable desktop packaging, updater and Windows/macOS/ARM validation.
-- Device certificate enrollment/pinning and a fuller deployment security review.
+- Continue the [security review](security-review-0.1.4.md) with separate worker
+  accounts, outbound network restrictions and ongoing dependency checks.
 - Additional reviewed controller/viewer versions and modular vendor adapters.
 - Redfish support.
 - Higher-frame-rate browser video if needed.

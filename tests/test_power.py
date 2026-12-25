@@ -1,6 +1,6 @@
 # Copyright 2026 DRACula contributors
 # SPDX-License-Identifier: Apache-2.0
-import subprocess,sys,unittest
+import unittest
 from unittest.mock import Mock,patch
 from urllib.parse import parse_qs
 from dracula.power import PowerController,Drac5Power
@@ -17,19 +17,16 @@ class Adapter:
 class PowerTests(unittest.TestCase):
     def test_http_power_reaches_binary_transport_with_encoded_form(self):
         from dracula.status import StatusDevice
-        device=StatusDevice('192.0.2.1');real_run=subprocess.run
-        # Run a local stdin consumer instead of curl. This exercises the real
-        # Device._exchange input contract without contacting any hardware.
-        def local_transport(command,**options):
-            self.assertEqual(command[-1],'https://192.0.2.1/cgi-bin/webcgi/power')
-            self.assertIsInstance(options['input'],bytes)
-            self.assertEqual(parse_qs(options['input'].decode())['action'],['1'])
-            (device.directory/'body').write_bytes(b'<drac/>')
-            return real_run([sys.executable,'-c',"import sys; assert sys.stdin.buffer.read().endswith(b'action=1'); sys.stdout.write('200')"],**options)
+        device=StatusDevice('192.0.2.1')
         try:
-            with patch('dracula.launcher.subprocess.run',side_effect=local_transport) as run:
+            with patch('dracula.stdlib_http.exchange',return_value=b'<drac/>') as run:
                 Drac5Power(device).submit_power('on')
-                self.assertEqual(run.call_count,1)
+                run.assert_called_once()
+                client,path,payload=run.call_args.args
+                self.assertIs(client,device)
+                self.assertEqual(path,'/cgi-bin/webcgi/power')
+                self.assertIsInstance(payload,bytes)
+                self.assertEqual(parse_qs(payload.decode())['action'],['1'])
         finally:device.close()
     def setup_power(self,state='ON'):
         ipmi=Adapter(state);http=Adapter(state);http.name='DRAC HTTP'

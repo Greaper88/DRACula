@@ -8,11 +8,30 @@ const source=fs.readFileSync('apps/web/static/app.js','utf8');
 function setup(apiOverride,bitmapOverride){
  const elements=new Map();const el=id=>{if(!elements.has(id))elements.set(id,{dataset:{},textContent:'',hidden:false,open:false,showModal(){this.open=true;},close(){this.open=false;}});return elements.get(id);};
  const sockets=[],timers=new Map(),calls=[];let number=0,timer=0;
- class Socket{constructor(){sockets.push(this);}close(){if(this.onclose)this.onclose({code:1000});}}
+ class Socket{constructor(url){this.url=url;sockets.push(this);}close(){if(this.onclose)this.onclose({code:1000});}}
  const context=vm.createContext({state:{device:'test',console:null,socket:null},$:el,current:()=>({has_password:true,connected:false}),show:()=>{},text:(id,value)=>{el(id).text=value;el(id).textContent=value;},URL:{revokeObjectURL(){}},location:{protocol:'http:',host:'localhost'},WebSocket:Socket,Date,createImageBitmap:bitmapOverride|| (async()=>({width:1,height:1,close(){}})),setTimeout:fn=>{timers.set(++timer,fn);return timer;},clearTimeout:id=>timers.delete(id),api:async(path,options)=>{calls.push({path,method:options?.method});return apiOverride?apiOverride(path,options):{id:'console-'+(++number)};}});
  vm.runInContext(source.slice(source.indexOf('let consoleRun='),source.indexOf("$('login-form').onsubmit")),context);
  return {context,sockets,timers,calls,el,open:()=>vm.runInContext('openConsole()',context),close:()=>vm.runInContext('closeConsole()',context)};
 }
+test('HTTPS uses same-host WSS for KVM, reconnects and SOL, including a custom port',async()=>{
+ const h=setup();
+ h.context.location={protocol:'https:',host:'management.example.com:8443'};
+ const site='wss://management.example.com:8443';
+ await h.open();
+ assert.equal(h.sockets[0].url,site+'/api/kvm/console-1/stream');
+ h.sockets[0].onclose({code:1006});
+ await [...h.timers.values()][0]();
+ assert.equal(h.sockets[1].url,site+'/api/kvm/'+h.context.state.console+'/stream');
+ assert.notEqual(h.sockets[1].url,h.sockets[0].url);
+ await h.close();
+ h.context.current=()=>({connected:true});
+ h.context.state.capabilities={sol:true};
+ vm.runInContext(fs.readFileSync('apps/web/static/sol.js','utf8'),h.context);
+ vm.runInContext('openSol()',h.context);
+ assert.equal(h.sockets[2].url,site+'/api/devices/test/sol');
+ assert.equal(h.el('sol-input').checked,false);
+ vm.runInContext('closeSol()',h.context);
+});
 test('browser transport loss requests a new worker and close cancels further retries',async()=>{
  const h=setup();await h.open();assert.equal(h.sockets.length,1);
  h.sockets[0].onclose({code:1006});assert.equal(h.timers.size,1);

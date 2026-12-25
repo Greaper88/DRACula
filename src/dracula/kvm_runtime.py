@@ -19,7 +19,12 @@ XTST_FILES = {
 }
 
 def viewer_environment(base, cache):
-    env = dict(base)
+    allowed = ('DISPLAY','XAUTHORITY','LANG','LC_ALL','DRACULA_VIEWER_STATE',
+               'DRACULA_VIEWER_CHROME','DRACULA_INPUT_STATE','DRACULA_INPUT_ENDPOINT')
+    env = {name:base[name] for name in allowed if name in base}
+    env['PATH'] = os.defpath
+    if 'XAUTHORITY' not in env and base.get('HOME'):
+        env['XAUTHORITY'] = str(Path(base['HOME'])/'.Xauthority')
     # This path is private to the device-facing child, never the host Java.
     env['LD_LIBRARY_PATH'] = str(cache/'lib32/usr/lib/i386-linux-gnu')
     for name in ('JAVA_TOOL_OPTIONS', '_JAVA_OPTIONS', 'JDK_JAVA_OPTIONS'):

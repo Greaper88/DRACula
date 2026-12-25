@@ -30,3 +30,13 @@ dialog{background:var(--surface)}input::placeholder{color:var(--subtle)}input,se
 .sol-dialog{width:min(960px,96vw)}
 #sol-input{width:auto;margin:0}
 #sol-screen{max-height:58dvh;min-height:min(25lh,58dvh);overflow:auto;margin:14px 0;padding:14px;border:1px solid var(--line);border-radius:8px;background:var(--raised);color:var(--ink);font:14px/1.35 ui-monospace,monospace;white-space:pre}
+
+#trust-dialog{width:min(94vw,580px)}
+#trust-warning{font-size:14px;line-height:1.55}
+.trust-details{border:1px solid var(--line);border-radius:10px;background:var(--raised);padding:14px 16px;margin:14px 0;white-space:pre-wrap;overflow-wrap:anywhere;font:13px/1.7 ui-monospace,monospace}
+#profile-policy{display:block;width:100%}
+#profile-form .ipmi-only{display:flex;gap:8px;align-items:center}
+#profile-form #profile-only{width:auto;height:auto;margin:0}
+#activity-dialog{width:min(94vw,800px)}
+#activity-dialog table{min-width:540px}
+#activity-dialog .review-table{max-height:60vh;overflow:auto}

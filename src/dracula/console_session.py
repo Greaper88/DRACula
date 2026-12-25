@@ -3,6 +3,7 @@
 """Shared read-only Java session supervisor for native desktop and private web displays."""
 import asyncio,json,math,os,select,secrets,signal,socket,struct,subprocess,sys,tempfile,threading,time
 from pathlib import Path
+from .identity import IdentityError
 from .launcher import ROOT,CACHE,JAVA_NAME
 
 START_LOCK=threading.Lock()
@@ -13,14 +14,15 @@ class ConsoleSession:
         self.directory=None;self.xvfb=None;self.viewer=None;self.capturer=None;self.log=None;self.env=None;self.stopped=False
         self.lock=threading.RLock();self.shutdown=threading.Event();self.supervisor=None
         self.input_process=None;self.input_endpoint=None;self.input_state=None
-        self.state="starting";self.generation=0;self.failures=0;self.next_retry=0;self.launched=0;self.connected_since=None;self.credentials=None;self.drop_seen=None;self.stop_on_close=False;self.max_lifetime=1800
+        self.state="starting";self.generation=0;self.failures=0;self.next_retry=0;self.launched=0;self.connected_since=None;self.credentials=None;self.drop_seen=None;self.stop_on_close=False;self.max_lifetime=1800;self.identity_failed=False
     def expired(self):return self.stopped or self.state=='failed' or (self.max_lifetime is not None and time.monotonic()-self.created>self.max_lifetime) or (not self.attached and time.monotonic()-self.created>60)
     def start(self,profile,password,credentials=None,display_env=None,stop_on_close=False):
         self.stop_on_close=stop_on_close
         self.credentials=credentials or (lambda:(profile,password))
         if not (CACHE/'runtime32'/JAVA_NAME/'bin/java').exists():raise RuntimeError('Portable Java is not installed')
-        self.directory=tempfile.TemporaryDirectory(prefix='web-kvm-',dir=CACHE);work=Path(self.directory.name)
+        self.directory=tempfile.TemporaryDirectory(prefix='dracula-kvm-');work=Path(self.directory.name)
         self.log=open(work/'worker.log','w+')
+        (work/'control').mkdir(mode=0o700)
         self.env=os.environ.copy() if display_env is None else display_env.copy()
         if display_env is None:
             auth=work/'Xauthority';cookie=secrets.token_bytes(16)
@@ -41,12 +43,12 @@ class ConsoleSession:
         for name in ('JAVA_TOOL_OPTIONS','_JAVA_OPTIONS','JDK_JAVA_OPTIONS'):self.env.pop(name,None)
         self.env['DRACULA_INPUT_CAPABLE']='1'
         self.env['DRACULA_VIEWER_CHROME']='0' if display_env is None else '1'
-        self.env['DRACULA_VIEWER_STATE']=str(work/'viewer-state')
+        self.env['DRACULA_VIEWER_STATE']=str(work/'control'/'viewer-state')
         self.env['DRACULA_FRAME_REGION']=str(work/'capture-region.json')
         self.supervisor=threading.Thread(target=self._supervise,name='dracula-console',daemon=True)
         self.supervisor.start()
     def status(self):
-        return {'type':'console-status','state':self.state,'generation':self.generation,'attempt':self.failures,'input_enabled':self.input_enabled(),'input_supported':True,'retry_in':max(0,math.ceil(self.next_retry-time.monotonic())) if self.viewer is None and self.state=='reconnecting' else 0}
+        return {'type':'console-status','identity_failed':self.identity_failed,'state':self.state,'generation':self.generation,'attempt':self.failures,'input_enabled':self.input_enabled(),'input_supported':True,'retry_in':max(0,math.ceil(self.next_retry-time.monotonic())) if self.viewer is None and self.state=='reconnecting' else 0}
     def input_enabled(self):
         if self.state!='connected' or not self.input_state:return False
         try:return self.input_state.read_text().strip()=='enabled'
@@ -80,15 +82,17 @@ class ConsoleSession:
     def _launch(self):
         self._stop_input()
         profile,password=self.credentials()
-        work=Path(self.directory.name);self.input_endpoint=work/('input-endpoint-'+str(self.generation+1));self.input_state=work/('input-state-'+str(self.generation+1))
+        if not (profile.get('identity') or {}).get('fingerprint'):
+            raise IdentityError('unavailable')
+        work=Path(self.directory.name)/'control';self.input_endpoint=work/('input-endpoint-'+str(self.generation+1));self.input_state=work/('input-state-'+str(self.generation+1))
         self.env.update(DRACULA_INPUT_ENDPOINT=str(self.input_endpoint),DRACULA_INPUT_STATE=str(self.input_state))
-        (Path(self.directory.name)/'viewer-state').unlink(missing_ok=True)
+        (Path(self.directory.name)/'control'/'viewer-state').unlink(missing_ok=True)
         # Every invocation authenticates and retrieves a new JNLP in the shared launcher.
         with START_LOCK:
             self.viewer=subprocess.Popen([sys.executable,'-m','dracula.manager_bridge','--console'],cwd=ROOT,env=self.env,stdin=subprocess.PIPE,stdout=self.log,stderr=self.log,text=True,start_new_session=True)
             import base64
             try:
-                for value in (profile['address'],profile['username'],password):self.viewer.stdin.write(base64.b64encode(value.encode()).decode()+'\n')
+                for value in (profile['address'],profile['username'],password,json.dumps(profile['identity'])):self.viewer.stdin.write(base64.b64encode(value.encode()).decode()+'\n')
             finally:self.viewer.stdin.close()
         self.generation+=1;self.launched=time.monotonic();self.connected_since=None;self.drop_seen=None
         self.state='starting' if self.generation==1 else 'reconnecting'
@@ -114,9 +118,10 @@ class ConsoleSession:
         if self.viewer is None:
             if now>=self.next_retry:
                 try:self._launch()
+                except IdentityError:self.identity_failed=True;self.state="failed"
                 except Exception:self._retry(now)
             return
-        try:signal_state=(Path(self.directory.name)/'viewer-state').read_text().strip()
+        try:signal_state=(Path(self.directory.name)/'control'/'viewer-state').read_text().strip()
         except OSError:signal_state=''
         if signal_state=='closed' and self.stop_on_close:
             self.state='closing'
@@ -125,6 +130,9 @@ class ConsoleSession:
                 self._terminate(self.viewer);self.state='closed';self.shutdown.set()
             return
         if self.viewer.poll() is not None:
+            if self.viewer.returncode==42:
+                self.identity_failed=True;self.state='failed';self._stop_input()
+                return
             if self.stop_on_close and self.viewer.returncode==0:
                 self.state='closed';self.shutdown.set();return
             self._retry(now);return

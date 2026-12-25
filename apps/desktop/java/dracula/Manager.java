@@ -117,26 +117,74 @@ public final class Manager extends JFrame {
         Runnable refill=()->{model.setRowCount(0);for(DeviceStore.Profile profile:devices.profiles.values())model.addRow(new Object[]{profile.name(),profile.host(),profile.user(),profile.saved()?"Encrypted vault":"Session only"});};refill.run();
         dialog.add(new JScrollPane(table),BorderLayout.CENTER);JPanel buttons=new JPanel(new FlowLayout(FlowLayout.RIGHT));
         JButton add=new JButton("Add device"),edit=new JButton("Edit"),remove=new JButton("Remove"),done=new JButton("Done");
-        buttons.add(add);buttons.add(edit);buttons.add(remove);buttons.add(done);dialog.add(buttons,BorderLayout.SOUTH);
+        JButton activity=new JButton("Activity");
+        activity.addActionListener(e->showActivity(dialog));
+        buttons.add(activity);buttons.add(add);buttons.add(edit);buttons.add(remove);buttons.add(done);dialog.add(buttons,BorderLayout.SOUTH);
         add.addActionListener(e->{editProfile(null);refill.run();});
         edit.addActionListener(e->{int row=table.getSelectedRow();if(row>=0){editProfile(model.getValueAt(row,1).toString());refill.run();}});
         remove.addActionListener(e->{int row=table.getSelectedRow();if(row>=0){removeProfile(model.getValueAt(row,1).toString());refill.run();}});
         done.addActionListener(e->dialog.dispose());dialog.setVisible(true);
+    }
+    void showActivity(JDialog owner){
+        executor.submit(()->{
+            DefaultTableModel model=new DefaultTableModel(new String[]{"Time (UTC)","Target","Event","Outcome"},0){
+                public boolean isCellEditable(int r,int c){return false;}
+            };
+            try{
+                Process process=python(root,"--activity").start();
+                try(BufferedReader reader=process.inputReader(StandardCharsets.UTF_8)){
+                    for(Record row:Bridge.response(reader))if(row.kind.equals("AUDIT"))model.addRow(row.fields);
+                }finally{process.destroy();}
+                SwingUtilities.invokeLater(()->{
+                    JTable table=new JTable(model);table.setRowHeight(28);
+                    table.getColumnModel().getColumn(0).setPreferredWidth(205);
+                    table.setPreferredScrollableViewportSize(new Dimension(680,360));
+                    JOptionPane.showMessageDialog(owner,new JScrollPane(table),"Recent activity",JOptionPane.PLAIN_MESSAGE);
+                });
+            }catch(IOException e){SwingUtilities.invokeLater(()->JOptionPane.showMessageDialog(owner,"Could not load activity."));}
+        });
+    }
+    static void clearOnChange(JPasswordField secret,JTextField... fields){
+        DocumentListener listener=new DocumentListener(){
+            public void insertUpdate(DocumentEvent e){secret.setText("");}
+            public void removeUpdate(DocumentEvent e){secret.setText("");}
+            public void changedUpdate(DocumentEvent e){secret.setText("");}
+        };
+        for(JTextField field:fields)field.getDocument().addDocumentListener(listener);
+    }
+    static ProcessBuilder configure(ProcessBuilder builder,DeviceStore.Profile profile,DeviceStore.Identity identity){
+        Map<String,String> env=builder.environment();
+        env.put("DRACULA_IPMI_POLICY",profile.policy());
+        env.put("DRACULA_IPMI_ONLY",profile.ipmiOnly()?"1":"0");
+        env.put("DRACULA_FINGERPRINT",identity==null?"":identity.fingerprint());
+        env.put("DRACULA_TAG",identity==null?"":identity.tag());
+        env.put("DRACULA_ACCEPTED",identity==null?"":identity.accepted());
+        return builder;
     }
     void editProfile(String previous){
         DeviceStore.Profile old=previous==null?null:devices.profiles.get(previous);
         if(old!=null&&old.saved()&&!unlockVault())return;
         JTextField name=new JTextField(old==null?"DRAC 5":old.name()),host=new JTextField(old==null?"":old.host()),user=new JTextField(old==null?"root":old.user());
         JPasswordField secret=new JPasswordField();char[] stored=old==null?new char[0]:devices.password(old.host());secret.setText(new String(stored));Arrays.fill(stored,'\0');
+        clearOnChange(secret,host,user);
+        String[] policies={"strict","encrypted","legacy"};
+        JComboBox<String> policy=new JComboBox<>(new String[]{"Encrypted · Suite 17 only","Encrypted · Suites 17 or 3","Allow legacy LAN MD5 · Unencrypted fallback"});
+        policy.setSelectedIndex(Arrays.asList(policies).indexOf(old==null?"encrypted":old.policy()));
+        JCheckBox ipmiOnly=new JCheckBox("IPMI only · Skip DRAC HTTPS and KVM",old!=null&&old.ipmiOnly());
         JCheckBox remember=new JCheckBox("Save password in encrypted local storage",old!=null&&old.saved());
-        JPanel form=new JPanel(new GridLayout(0,1,4,5));for(JComponent field:new JComponent[]{new JLabel("Device name"),name,new JLabel("IP address"),host,new JLabel("Username"),user,new JLabel("Password"),secret,remember})form.add(field);
+        JPanel form=new JPanel(new GridLayout(0,1,4,5));for(JComponent field:new JComponent[]{new JLabel("Device name"),name,new JLabel("IP address"),host,new JLabel("Username"),user,new JLabel("Password · Re-enter after address or account changes"),secret,remember,new JLabel("IPMI security"),policy,ipmiOnly})form.add(field);
+        DeviceStore.Identity identity=devices.identities.get(previous);
+        if(identity!=null){
+            form.add(new JLabel("Service tag "+(identity.tag().isEmpty()?"unavailable":identity.tag())+" · Trusted "+identity.accepted()));
+            JTextField pin=new JTextField(identity.fingerprint(),36);pin.setEditable(false);pin.setToolTipText("SHA-256 certificate fingerprint");form.add(pin);
+        }
         int choice=JOptionPane.showConfirmDialog(this,form,old==null?"Add device":"Edit device",JOptionPane.OK_CANCEL_OPTION,JOptionPane.PLAIN_MESSAGE);
         if(choice!=JOptionPane.OK_OPTION){secret.setText("");return;}
         String address=host.getText().trim();if(!validHost(address)||user.getText().isBlank()||name.getText().isBlank()){secret.setText("");JOptionPane.showMessageDialog(this,"Enter a name, valid IPv4 address, and username.");return;}
         if(!address.equals(previous)&&devices.profiles.containsKey(address)){secret.setText("");JOptionPane.showMessageDialog(this,"That IP address is already configured.");return;}
         if(remember.isSelected()&&!unlockVault()){secret.setText("");return;}
         char[] value=secret.getPassword();secret.setText("");
-        try{devices.put(previous,new DeviceStore.Profile(name.getText().trim(),address,user.getText().trim(),remember.isSelected()),value);disconnect();reloadProfiles(address);}
+        try{devices.put(previous,new DeviceStore.Profile(name.getText().trim(),address,user.getText().trim(),remember.isSelected(),policies[policy.getSelectedIndex()],ipmiOnly.isSelected()),value,true);disconnect();reloadProfiles(address);}
         catch(Exception e){JOptionPane.showMessageDialog(this,"Could not save the device profile: "+e.getMessage());}
         finally{Arrays.fill(value,'\0');}
     }
@@ -152,22 +200,64 @@ public final class Manager extends JFrame {
         if(profile!=null&&profile.saved()&&!unlockVault())return;
         JTextField user=new JTextField(profile==null?username:profile.user(),20);JPasswordField secret=new JPasswordField(20);char[] stored=devices.password(host);secret.setText(new String(stored));Arrays.fill(stored,'\0');
 
+        clearOnChange(secret,user);
         JPanel form=new JPanel(new GridLayout(0,1,4,7));form.add(new JLabel("Connect to "+host));form.add(new JLabel("Username"));form.add(user);form.add(new JLabel("Password"));form.add(secret);
         form.add(new JLabel("Settings and power actions require a separate review and confirmation."));
         if(JOptionPane.showConfirmDialog(this,form,"Device connection",JOptionPane.OK_CANCEL_OPTION,JOptionPane.PLAIN_MESSAGE)!=JOptionPane.OK_OPTION){char[] cancelled=secret.getPassword();Arrays.fill(cancelled,'\0');secret.setText("");return;}
+        if(user.getText().isBlank()||secret.getDocument().getLength()==0){
+            secret.setText("");JOptionPane.showMessageDialog(this,"Enter a username and password for this connection.");return;
+        }
+        DeviceStore.Identity saved=devices.identities.get(host);
         username=user.getText().trim();password=secret.getPassword();secret.setText("");connectedHost=host;
         int request=++generation;char[] auth=password.clone();String who=username;
         connect.setEnabled(false);status.setText("Connecting to "+host+"…");
         executor.submit(()->{
             Bridge created=null;
             try {
-                created=new Bridge(root,host,who,auth);List<Record> catalog=created.readResponse();
+                created=new Bridge(configure(python(root),profile,saved),host,who,auth);
+                List<Record> catalog=reviewLogin(created,request);
                 if(catalog.stream().noneMatch(r->r.kind.equals("READY")))throw new IOException(catalog.stream().filter(r->r.kind.equals("ERROR")).map(r->r.fields[0]).findFirst().orElse("Connection failed"));
                 Bridge ready=created;
-                SwingUtilities.invokeLater(()->{if(request!=generation){ready.close();return;}bridge=ready;mode.setText("CONFIRMED SETTINGS · KVM VIEW ONLY");buildTabs(catalog);applyCapabilities(catalog);availability(true);connect.setEnabled(true);banner.setText(host+" · Management controller");status.setText("Connected · Changes require confirmation");loadSelected(true);});
+                SwingUtilities.invokeLater(()->{if(request!=generation||devices.profiles.get(host)!=profile){ready.close();return;}
+                    for(Record r:catalog)if(r.kind.equals("IDENTITY")&&r.fields.length==3){
+                        DeviceStore.Identity accepted=new DeviceStore.Identity(r.fields[0],r.fields[1],r.fields[2]);
+                        if(!accepted.equals(saved)){
+                            devices.identities.put(host,accepted);
+                            try{devices.saveProfiles();}
+                            catch(IOException e){
+                                if(saved==null)devices.identities.remove(host);else devices.identities.put(host,saved);
+                                ready.close();disconnect();status.setText("Could not save device identity.");return;
+                            }
+                        }
+                    }
+                    bridge=ready;mode.setText("CONFIRMED SETTINGS · KVM VIEW ONLY");buildTabs(catalog);applyCapabilities(catalog);availability(true);connect.setEnabled(true);banner.setText(host+" · Management controller");status.setText("Connected · Changes require confirmation");loadSelected(true);});
             }catch(Exception failure){if(created!=null)created.close();SwingUtilities.invokeLater(()->{if(request==generation){status.setText("Connection failed: "+failure.getMessage());connect.setEnabled(true);availability(false);Arrays.fill(password,'\0');}});}
             finally{Arrays.fill(auth,'\0');}
         });
+    }
+    List<Record> reviewLogin(Bridge created,int request)throws Exception{
+        while(true){
+            List<Record> response=created.readResponse();
+            if(response.size()!=1||!response.get(0).kind.equals("TRUST"))return response;
+            String[] f=response.get(0).fields;
+            if(f.length!=6)throw new IOException("Invalid identity challenge");
+            boolean[] accepted={false};
+            SwingUtilities.invokeAndWait(()->{
+                if(request!=generation)return;
+                boolean cert=f[0].equals("certificate");
+                String title=cert?(f[2].isEmpty()?"Verify first certificate":"Certificate changed"):"Service tag changed";
+                String details="Controller "+f[1]+"\n\nPreviously trusted SHA-256\n"+(f[2].isEmpty()?"None":f[2])
+                    +"\nPrevious service tag     "+(f[3].isEmpty()?"Unavailable":f[3])
+                    +"\n\nPresented SHA-256\n"+f[4]+"\n"
+                    +(cert?"Verify independently before sending credentials.\nThe service tag will be checked after login."
+                          :"Reported service tag     "+f[5]+"\nVerify the server before replacing the trusted pairing.");
+                JTextArea message=new JTextArea(details);message.setEditable(false);message.setFont(new Font(Font.MONOSPACED,Font.PLAIN,13));
+                Object[] options={"Cancel",cert?"Trust and sign in":"Accept new pairing"};
+                accepted[0]=JOptionPane.showOptionDialog(this,message,title,JOptionPane.DEFAULT_OPTION,
+                    JOptionPane.WARNING_MESSAGE,null,options,options[0])==1&&request==generation;
+            });
+            created.writer.write(accepted[0]?"TRUST\n":"CANCEL\n");created.writer.flush();
+        }
     }
     void disconnect(){
         if(settingsInProgress()){status.setText("Finish or cancel the settings review first.");return;}
@@ -197,7 +287,7 @@ public final class Manager extends JFrame {
         panel.loading=true;panel.message.setText("Reading current status…");int request=generation;Bridge current=bridge;
         executor.submit(()->{
             try {List<Record> result=current.readPage(panel.key);SwingUtilities.invokeLater(()->{if(request!=generation)return;List<String> errors=new ArrayList<>();for(Record r:result)if(r.kind.equals("ERROR"))errors.add(r.fields[0]);applyCapabilities(result);panel.loadRecords(result,validHost(connectedHost));panel.loaded=true;panel.loading=false;String time=LocalTime.now().format(DateTimeFormatter.ofPattern("HH:mm:ss"));panel.message.setText(errors.isEmpty()?"Updated "+time+" · "+panel.model.getRowCount()+" fields":"Unavailable / partial: "+String.join(" · ",errors));status.setText(errors.isEmpty()?"Connected to "+connectedHost+" · Updated "+time:"Some fields could not be read; see tab status");filter();if(selected()!=panel)loadSelected(false);});}
-            catch(Exception e){SwingUtilities.invokeLater(()->{if(request==generation){panel.loading=false;panel.message.setText("Read failed: "+e.getMessage());}});}
+            catch(Exception e){SwingUtilities.invokeLater(()->{if(request==generation){panel.loading=false;if(e instanceof IdentityFailure){disconnect();status.setText(e.getMessage());return;}panel.message.setText("Read failed: "+e.getMessage());}});}
         });
     }
     boolean settingsInProgress(){return pages.values().stream().anyMatch(panel->panel.busy);}
@@ -208,10 +298,11 @@ public final class Manager extends JFrame {
             if(r.kind.equals("CAPABILITY")&&r.fields.length==1)supported.add(r.fields[0]);
             if(r.kind.equals("FEATURES")&&r.fields.length>=3){
                 kvmSupported=r.fields[0].equals("true")&&Boolean.parseBoolean(System.getProperty("dracula.kvm.supported","true"));
+                if(r.fields.length>5)sol.setToolTipText(r.fields[5]);
                 solSupported=r.fields.length>=4&&r.fields[3].equals("true");
                 console.setVisible(kvmSupported);console.setEnabled(bridge!=null&&kvmSupported);
                 sol.setVisible(solSupported);sol.setEnabled(bridge!=null&&solSupported&&!settingsInProgress());
-                mode.setText(r.fields[2]+" · "+(r.fields[1].equals("true")?"CONFIRMED SETTINGS":"STATUS AND CONFIRMED POWER"));
+                mode.setText(r.fields[2]+(r.fields.length>4&&!r.fields[4].isEmpty()?" · "+r.fields[4]:"")+" · "+(r.fields[1].equals("true")?"CONFIRMED SETTINGS":"STATUS AND CONFIRMED POWER"));
             }
         }
         if(supported.isEmpty())return;
@@ -249,9 +340,9 @@ public final class Manager extends JFrame {
                         if(result.fields[0].equals("verified")||result.fields[0].equals("submitted")){panel.model.setRowCount(0);panel.loaded=false;if(selected()==panel)loadSelected(true);}
                         else{panel.allowEdits=false;panel.needsCheck=true;panel.updatePending();panel.table.repaint();panel.message.setText(result.fields[1]+" Refresh before editing again.");}
                     });
-                }catch(Exception failure){SwingUtilities.invokeLater(()->{if(request==generation){settingsBusy(panel,false);panel.allowEdits=false;panel.needsCheck=true;panel.updatePending();panel.table.repaint();panel.message.setText("Apply stopped: "+failure.getMessage()+" Check the controller before retrying.");}});}});
+                }catch(Exception failure){SwingUtilities.invokeLater(()->{if(request==generation){settingsBusy(panel,false);if(failure instanceof IdentityFailure){disconnect();status.setText(failure.getMessage());return;}panel.allowEdits=false;panel.needsCheck=true;panel.updatePending();panel.table.repaint();panel.message.setText("Apply stopped: "+failure.getMessage()+" Check the controller before retrying.");}});}});
             });
-        }catch(Exception failure){SwingUtilities.invokeLater(()->{if(request==generation){settingsBusy(panel,false);panel.message.setText("Review failed · Nothing sent: "+failure.getMessage());}});}});
+        }catch(Exception failure){SwingUtilities.invokeLater(()->{if(request==generation){settingsBusy(panel,false);if(failure instanceof IdentityFailure){disconnect();status.setText(failure.getMessage());return;}panel.message.setText("Review failed · Nothing sent: "+failure.getMessage());}});}});
     }
     void openSol(){
         if(bridge==null||!solSupported||settingsInProgress())return;
@@ -260,15 +351,16 @@ public final class Manager extends JFrame {
             return;
         }
         solDialog=new SolDialog(this,connectedHost);
-        solDialog.start(python(root,"--sol"),connectedHost,username,password.clone());
+        solDialog.start(configure(python(root,"--sol"),devices.profiles.get(connectedHost),null),connectedHost,username,password.clone());
         solDialog.setVisible(true);
     }
     void openConsole(){
         if(bridge==null)return;int request=generation;String host=connectedHost,user=username;char[] auth=password.clone();console.setEnabled(false);status.setText("Opening KVM window…");
         if(consoleStatus!=null)consoleStatus.dispose();
         ConsoleStatusDialog panel=new ConsoleStatusDialog(this,host);consoleStatus=panel;panel.showState("starting",0,0);
+        ProcessBuilder builder=configure(python(root,"--console-managed"),devices.profiles.get(host),devices.identities.get(host));
         Thread task=new Thread(()->{Process proc=null;try{
-            ProcessBuilder builder=python(root,"--console-managed");proc=builder.start();consoles.add(proc);
+            proc=builder.start();consoles.add(proc);
             panel.cancelAction=proc::destroy;
             if(request!=generation||panel.cancelled){proc.destroy();return;}
             try(BufferedWriter w=proc.outputWriter(StandardCharsets.UTF_8)){for(String field:List.of(host,user,new String(auth))){w.write(enc(field));w.newLine();}}
@@ -286,28 +378,32 @@ public final class Manager extends JFrame {
                 }else if(line.startsWith("ERROR\t")&&output.length()<8000)output.append(new String(Base64.getDecoder().decode(line.substring(6)),StandardCharsets.UTF_8)).append('\n');
             }}
             int code=proc.waitFor();String message=code==0?"KVM window closed":"KVM could not open: "+output;
-            SwingUtilities.invokeLater(()->{if(request==generation){status.setText(panel.cancelled?"KVM closed":message.replace('\n',' '));console.setEnabled(bridge!=null&&kvmSupported);if(code==0||panel.cancelled)panel.dispose();else panel.showFailure(output.toString());}});
+            SwingUtilities.invokeLater(()->{if(request==generation){if(code==42){disconnect();status.setText("Device identity changed. Reconnect to review it.");return;}status.setText(panel.cancelled?"KVM closed":message.replace('\n',' '));console.setEnabled(bridge!=null&&kvmSupported);if(code==0||panel.cancelled)panel.dispose();else panel.showFailure(output.toString());}});
         }catch(Exception e){if(proc!=null&&proc.isAlive())proc.destroy();SwingUtilities.invokeLater(()->{if(request==generation){status.setText("KVM launch failed: "+e.getMessage());console.setEnabled(bridge!=null&&kvmSupported);panel.showFailure(e.getMessage());}});}
         finally{Arrays.fill(auth,'\0');if(proc!=null)consoles.remove(proc);SwingUtilities.invokeLater(()->{if(request==generation){console.setEnabled(bridge!=null&&kvmSupported);if(panel.cancelled){panel.dispose();status.setText("KVM closed");}}});}},"dracula-console");task.setDaemon(true);task.start();
     }
     static ProcessBuilder python(Path root,String... flags){
         List<String> cmd=new ArrayList<>(List.of(System.getProperty("dracula.python","python3"),"-m","dracula.manager_bridge"));cmd.addAll(List.of(flags));
         ProcessBuilder b=new ProcessBuilder(cmd);b.directory(root.toFile());b.redirectErrorStream(true);b.environment().put("PYTHONPATH",root.resolve("src").toString());
-        if(Boolean.getBoolean("dracula.portable")){b.environment().remove("PYTHONHOME");b.environment().put("PYTHONNOUSERSITE","1");b.environment().put("DRACULA_HTTP_TRANSPORT","stdlib");b.environment().put("DRACULA_CACHE",System.getProperty("dracula.state"));b.environment().put("DRACULA_AUTO_JAVA","1");}
+        if(Boolean.getBoolean("dracula.portable")){b.environment().remove("PYTHONHOME");b.environment().put("PYTHONNOUSERSITE","1");b.environment().put("DRACULA_CACHE",System.getProperty("dracula.state"));b.environment().put("DRACULA_AUTO_JAVA","1");}
         else b.environment().put("PYTHONPATH",root.resolve("src")+File.pathSeparator+root.resolve(".local/desktop/python-deps"));
         return b;
     }
     static String enc(String text){return Base64.getEncoder().encodeToString(text.getBytes(StandardCharsets.UTF_8));}
     record Record(String kind,String[] fields){}
+    static final class IdentityFailure extends IOException {
+        IdentityFailure(String message){super(message);}
+    }
     static final class Bridge {
         final Process process;final BufferedReader reader;final BufferedWriter writer;
-        Bridge(Path root,String host,String user,char[] password)throws IOException{
-            process=python(root).start();reader=process.inputReader(StandardCharsets.UTF_8);writer=process.outputWriter(StandardCharsets.UTF_8);
+        Bridge(ProcessBuilder builder,String host,String user,char[] password)throws IOException{
+            process=builder.start();reader=process.inputReader(StandardCharsets.UTF_8);writer=process.outputWriter(StandardCharsets.UTF_8);
             for(String field:List.of(host,user,new String(password))){writer.write(enc(field));writer.newLine();}writer.flush();
         }
-        List<Record> readResponse()throws IOException{
+        List<Record> readResponse()throws IOException{return response(reader);}
+        static List<Record> response(BufferedReader reader)throws IOException{
             List<Record> result=new ArrayList<>();String line;
-            while((line=reader.readLine())!=null){if(line.equals("END"))return result;String[] pieces=line.split("\t",-1);String[] fields=new String[pieces.length-1];try{for(int i=1;i<pieces.length;i++)fields[i-1]=new String(Base64.getDecoder().decode(pieces[i]),StandardCharsets.UTF_8);}catch(IllegalArgumentException e){throw new IOException("Invalid local bridge response");}result.add(new Record(pieces[0],fields));}
+            while((line=reader.readLine())!=null){if(line.equals("END"))return result;String[] pieces=line.split("\t",-1);String[] fields=new String[pieces.length-1];try{for(int i=1;i<pieces.length;i++)fields[i-1]=new String(Base64.getDecoder().decode(pieces[i]),StandardCharsets.UTF_8);}catch(IllegalArgumentException e){throw new IOException("Invalid local bridge response");}if(pieces[0].equals("IDENTITY_FAILED"))throw new IdentityFailure(fields[0]);result.add(new Record(pieces[0],fields));}
             throw new IOException("Device session closed");
         }
         synchronized List<Record> readPage(String key)throws IOException{writer.write("READ\t"+key+"\n");writer.flush();return readResponse();}

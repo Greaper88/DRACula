@@ -5,7 +5,7 @@ Linux x86 launcher for the reviewed Dell DRAC 5 Java viewer. It uses a private
 
 ## Setup and launch
 
-Requirements: Python 3.12+, curl, a graphical display and the compatible 32-bit
+Requirements: Python 3.12+, Linux x86-64 with Landlock ABI 3 or later, a graphical display and the compatible 32-bit
 Linux libraries listed in the [desktop guide](../apps/desktop/README.md).
 Run from the repository root:
 
@@ -42,13 +42,16 @@ DRAC 5's console requires a worker-local Java security override, equivalent to
 changing `jdk.tls.disabledAlgorithms` in the runtime's security file. The launcher
 uses `-Djava.security.properties=.../legacy-java.security`; it does not edit the
 runtime or global Java configuration. This legacy profile permits SSLv3.
-`--legacy-tls` also opts into device HTTPS with TLS 1.0 and without certificate
-verification. Use only on a trusted management network.
+`--legacy-tls` opts into device HTTPS with TLS 1.0. Verify the full leaf
+fingerprint independently before typing `TRUST`. The standalone launcher
+prompts each time. The two managers persist reviewed identities. The supported profile requires `EncryptionEnabled=0`. Treat video
+and input as sensitive on the controller network. See [security limits](../SECURITY.md).
 
 The launcher validates the JNLP target, application class, argument schema and
 viewer fingerprint. Tickets reach Java through stdin, not command-line arguments.
-Private authentication files and vendor logs are removed on exit; only the
-runtime and reviewed viewer cache are retained under `.local`.
+The launcher normally removes private authentication files and vendor logs on
+exit. An abrupt shutdown can leave them in private temporary directories. Keep the cache and any
+verbose diagnostics private.
 
 Windows/macOS, ARM, encrypted viewer transport, other viewer fingerprints and a
 universal portable desktop bundle remain unvalidated. See

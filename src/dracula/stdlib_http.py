@@ -1,10 +1,36 @@
 # Copyright 2026 DRACula contributors
 # SPDX-License-Identifier: Apache-2.0
 """Portable, device-only legacy HTTPS transport; no global TLS changes."""
-import http.cookiejar,ssl,urllib.request,urllib.error,urllib.parse,warnings
+import http.client,http.cookiejar,ssl,urllib.request,urllib.error,urllib.parse,warnings
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self,*args,**kwargs):return None
+
+class PinnedConnection(http.client.HTTPSConnection):
+    def connect(self):
+        super().connect()
+        try:
+            # Check the same TLS socket that will carry HTTP headers, cookies and body.
+            self.identity.check_peer(self.sock.getpeercert(binary_form=True))
+        except Exception:
+            self.close()
+            raise
+
+
+class PinnedHandler(urllib.request.HTTPSHandler):
+    def __init__(self, device, context):
+        super().__init__(context=context)
+        self.device = device
+
+    def https_open(self, req):
+        def connection(host, **options):
+            if host != self.device.host:
+                raise ValueError('Unexpected HTTPS destination')
+            client = PinnedConnection(host, context=self._context, **options)
+            client.identity = self.device.identity
+            return client
+        return self.do_open(connection, req)
+
 
 def exchange(device,path,data=None):
     cookies=device.directory/'cookies-stdlib'
@@ -16,7 +42,7 @@ def exchange(device,path,data=None):
         warnings.simplefilter('ignore',DeprecationWarning)
         context.minimum_version=ssl.TLSVersion.TLSv1;context.maximum_version=ssl.TLSVersion.TLSv1
     context.set_ciphers('DEFAULT:@SECLEVEL=0')
-    opener=urllib.request.build_opener(urllib.request.ProxyHandler({}),urllib.request.HTTPSHandler(context=context),urllib.request.HTTPCookieProcessor(jar),NoRedirect())
+    opener=urllib.request.build_opener(urllib.request.ProxyHandler({}),PinnedHandler(device,context),urllib.request.HTTPCookieProcessor(jar),NoRedirect())
     request=urllib.request.Request('https://'+device.host+path,data=data,headers={'Content-Type':'application/x-www-form-urlencoded'} if data is not None else {})
     try:
         try:response=opener.open(request,timeout=20)

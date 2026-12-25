@@ -154,3 +154,69 @@ are preserved. The release workflow reruns the offline checks, builds the JAR
 and source archive, generates checksums, verifies standalone backend bootstrap,
 and publishes the matching runtime-free Docker image and preview release.
 No live controller access is needed for publication.
+
+## 0.1.5 candidate checks
+
+The December 24, 2026 pass used the pinned web test stack. The shared suite
+passed 151 Python tests, 32 browser logic tests and six Java test programs.
+Synthetic controllers covered certificate replacement before sending HTTP,
+tag-only and combined changes, cancellations, expired and replayed approvals,
+changing the peer again during approval, stopped KVM retries and failed
+identity checks before power submission. The December 24 pass included no
+live configuration or power operations.
+
+A single authorized DRAC 5 returned a service tag in authenticated system
+information. The shared client checked it on a second read and closed its own
+session. The embedded desktop bridge and Docker backend also produced matching
+first-contact challenges with HTTP sends disabled. Cancelling left no saved
+pairing. This was a temporary first observation. It did not enroll the device
+in either app or establish its identity independently.
+
+The candidate JAR prepared a private Python backend from a cached archive in
+a clean directory. The Linux AMD64 image built without Java, viewer binaries,
+profiles or credentials. Both Compose files validated. A loopback Nginx test
+against the image served the dashboard over TLS 1.3 and passed secure cookie,
+origin rejection, synthetic KVM and SOL over WSS, and logout checks. An
+advisory comparison covered the image's 24 Python distributions. See
+[security limits](../SECURITY.md#dependency-review) for the remaining Pillow
+finding.
+
+Both packaged backends ran the offline adapter input tests and AWT graphics
+probe with a checksum-verified viewer and local virtual display under Landlock.
+The private 32-bit JVM warned that it could not detect the primordial thread
+stack location. The tests completed successfully. A separate synthetic child
+could write its own working files and could not read mock key or peer files.
+
+### December 25, 2026 — live view-only KVM
+
+The Linux x86-64 desktop JAR and Docker candidate each opened a console on
+one authorized DRAC 5 in separate tests. Temporary profiles used the same
+first-observed certificate fingerprint and a previously known service tag.
+Each viewer obtained a fresh JNLP, reported **Connected** and **View only**,
+and ran with the Java input gate disabled and `NoNewPrivs` set. Firefox
+rendered the dashboard's WSS stream through the local HTTPS proxy with
+certificate verification enabled. The browser input worker stayed stopped.
+
+In the first test the controller reported the host powered off. Both viewers
+displayed **No Signal**. Each run took the active KVM count from zero to one
+and back to zero. The test logins closed cleanly.
+
+### December 25, 2026 — powered-on video
+
+With the browser console open in view-only mode, the shared power controller
+submitted one authorized power-on after checking the target, certificate,
+service tag and power state. Both DRAC HTTPS and encrypted IPMI reported the
+host on. Firefox showed the transition from **No Signal** to Dell POST and
+memory testing over WSS. The captured viewer resized from 1603 × 1536 to
+723 × 424 without reconnecting. These dimensions include the viewer menus.
+
+The first desktop attempt ended before video could be verified. A separate
+run of the same JAR displayed changing BIOS, memory and controller screens
+in a 723 × 438 viewer. Both apps used fresh JNLPs with the Java input gate
+disabled. Neither test sent remote input or changed settings.
+
+The KVM count returned to zero after each viewer closed. One HTTP login
+remained after the interrupted desktop attempt. It cleared without intervention
+by the check after the five-minute idle timeout. The final check found no
+other logins and confirmed the host was still on. Remote input and non-Linux
+hosts remain untested for this candidate.

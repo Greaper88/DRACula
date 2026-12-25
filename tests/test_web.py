@@ -20,7 +20,7 @@ class WebTests(unittest.TestCase):
         (self.directory/'auth.json').write_text(json.dumps({'salt':salt.hex(),'hash':hashlib.pbkdf2_hmac('sha256',b'test-password',salt,250000).hex()}))
         (self.directory/'credentials.key').write_bytes(Fernet.generate_key())
         api.persist([{'id':'primary','name':'Synthetic controller','address':'192.0.2.253','username':'operator','secret':None}])
-        api.SESSIONS.clear();api.CONNECTIONS.clear();api.WORKERS.clear();api.ATTEMPTS.clear()
+        api.PENDING.clear();api.CONNECTING.clear();api.SESSIONS.clear();api.CONNECTIONS.clear();api.WORKERS.clear();api.ATTEMPTS.clear()
         self.client=TestClient(api.app);self.origin={'Origin':'http://testserver'}
     def tearDown(self):
         self.client.close()
@@ -45,12 +45,42 @@ class WebTests(unittest.TestCase):
         self.assertEqual(self.client.post('/api/login',json={'password':'test-password'},headers={'Origin':'http://evil.invalid'}).status_code,403)
         self.login();self.assertIn('HttpOnly',self.client.cookies.jar._cookies['testserver.local']['/'][api.COOKIE]._rest)
         self.assertEqual(len(self.client.get('/api/catalog').json()),28)
+    def test_https_proxy_origin_cookie_and_logout(self):
+        from starlette.websockets import WebSocketDisconnect
+        from unittest.mock import Mock
+
+        origin = 'https://management.example.com:8443'
+        settings = {'DRACULA_PUBLIC_ORIGIN':origin, 'DRACULA_SECURE_COOKIES':'1'}
+        with patch.dict(os.environ, settings), TestClient(api.app, base_url=origin) as client:
+            body = {'password':'test-password'}
+            for other in (None, 'http://management.example.com:8443', 'https://management.example.com'):
+                headers = {'Origin':other} if other else {}
+                self.assertEqual(client.post('/api/login', json=body, headers=headers).status_code, 403)
+            response = client.post('/api/login', json=body, headers={'Origin':origin})
+            self.assertEqual(response.status_code, 200)
+            flags = {part.strip().lower() for part in response.headers['set-cookie'].split(';')[1:]}
+            self.assertTrue({'secure','httponly','samesite=strict'} <= flags)
+            self.assertEqual(client.get('/api/devices').status_code, 200)
+            session = client.cookies.get(api.COOKIE)
+            worker = Mock(owner=session, device_id='primary', attached=False)
+            api.WORKERS['synthetic'] = worker
+            for path in ('/api/kvm/synthetic/stream', '/api/devices/primary/sol'):
+                with self.assertRaises(WebSocketDisconnect):
+                    with client.websocket_connect('wss://management.example.com:8443'+path,
+                            headers={'Origin':'http://management.example.com:8443',
+                                     'Cookie':api.COOKIE+'='+session}):
+                        self.fail('Console accepted a different origin')
+            self.assertFalse(worker.attached)
+            self.assertEqual(client.post('/api/logout', headers={'Origin':origin}).status_code, 200)
+            worker.stop.assert_called_once()
+            self.assertIsNone(api.session(session))
+            self.assertEqual(client.get('/api/devices').status_code, 401)
     def test_profiles_encrypt_password_and_never_return_it(self):
         self.login();r=self.client.put('/api/devices/primary',headers=self.origin,json={'name':'Lab','address':'192.0.2.253','username':'root','password':'synthetic-drac-password'})
         self.assertEqual(r.status_code,200);self.assertNotIn('synthetic-drac-password',r.text)
         self.assertNotIn('synthetic-drac-password',(self.directory/'devices.json').read_text())
         self.assertNotIn('secret',r.json());self.assertTrue(r.json()['has_password'])
-        saved=api.store()[0];self.assertEqual(api.cipher().decrypt(saved['secret'].encode()),b'synthetic-drac-password')
+        saved=api.store()[0];self.assertEqual(api.unseal(saved),'synthetic-drac-password')
     def test_blocked_device_and_non_ip_targets_are_rejected(self):
         self.login()
         for address,status in [('192.0.2.251',403),('https://192.0.2.253/',422),('127.0.0.1:22',422)]:
@@ -113,8 +143,10 @@ class WebTests(unittest.TestCase):
     def test_console_does_not_require_live_status_login(self):
         self.login()
         self.client.put('/api/devices/primary',headers=self.origin,json={'name':'Lab','address':'192.0.2.252','username':'root','password':'synthetic'})
-        with patch('dracula.web_worker.ConsoleWorker') as factory:
-            worker=factory.return_value;worker.device_id='primary'
+        self.assertEqual(self.client.post('/api/devices/primary/kvm',headers=self.origin).status_code,409)
+        profiles=api.store();profiles[0]['identity']={'fingerprint':'a'*64,'tag':'TEST1'};api.persist(profiles)
+        with patch('dracula.viewer_sandbox.require_landlock'),patch('dracula.web_worker.ConsoleWorker') as factory:
+            worker=factory.return_value;worker.device_id='primary';worker.owner=self.client.cookies.get(api.COOKIE)
             r=self.client.post('/api/devices/primary/kvm',headers=self.origin)
             self.assertEqual(r.status_code,200)
             self.assertFalse(r.json()['read_only']);self.assertFalse(r.json()['input_enabled'])
@@ -303,3 +335,141 @@ class WebTests(unittest.TestCase):
                     self.assertEqual(message['bytes'],jpeg);break
             info=next(item for item in seen if item['type']=='frame-info');self.assertEqual(info['frame'],region.id);self.assertEqual(info['generation'],1)
             self.assertNotIn('x',info);self.assertNotIn('y',info)
+
+    def saved_profile(self):
+        self.login()
+        body={'name':'Test','address':'192.0.2.70','username':'user','password':'synthetic-private'}
+        response=self.client.put('/api/devices/primary',headers=self.origin,json=body)
+        self.assertEqual(response.status_code,200)
+        return body
+    def test_profile_account_or_address_change_needs_fresh_credentials(self):
+        body=self.saved_profile()
+        body.pop('password')
+        original=api.store()[0]
+        for target in ({'address':'192.0.2.71'},{'username':'changed'}):
+            response=self.client.put('/api/devices/primary',headers=self.origin,json=body|target)
+            self.assertEqual(response.status_code,409)
+            self.assertEqual(api.store()[0],original)
+            with self.assertRaises(api.HTTPException):api.unseal(original|target)
+        self.assertEqual(self.client.put('/api/devices/primary',headers=self.origin,json=body|{'name':'new'}).status_code,200)
+        self.assertEqual(api.unseal(api.store()[0]),'synthetic-private')
+
+    def test_web_certificate_then_tag_approval_and_recheck(self):
+        from test_identity import sysinfo
+        self.saved_profile()
+        path='/api/devices/primary/connect'
+        peer,tag=b'one','FIRST'
+        logins=[]
+        def exchange(device,path,data=None):
+            device.identity.check_peer(peer)
+            if path.endswith('/login'):logins.append(peer)
+            return sysinfo(tag)
+        def connect(review=None,confirm=True):
+            body={'token':review['token'],'confirmed':confirm} if review else None
+            response=self.client.post(path,headers=self.origin,json=body)
+            self.assertNotIn('synthetic-private',response.text)
+            self.assertEqual(response.status_code,200)
+            return response.json()
+        with patch('dracula.stdlib_http.exchange',exchange),patch('dracula.management.IpmiAdapter') as ipmi:
+            review=connect()['review']
+            self.assertEqual(review['kind'],'certificate');self.assertFalse(logins)
+            self.assertFalse(connect(review,False)['connected'])
+            self.assertNotIn('identity',api.store()[0])
+            review=connect()['review']
+            self.assertTrue(connect(review)['connected'])
+            self.assertEqual(logins,[b'one'])
+            saved=api.store()[0]['identity']
+            self.assertEqual(saved['tag'],'FIRST')
+            peer=b'two'
+            review=connect()['review']
+            self.assertEqual(review['previous'],saved)
+            self.assertEqual(logins,[b'one'])
+            peer=b'three'
+            replacement=connect(review)['review']
+            self.assertEqual(replacement['kind'],'certificate')
+            self.assertEqual(logins,[b'one'])
+            tag='SECOND'
+            changed=connect(replacement)['review']
+            self.assertEqual(changed['kind'],'service-tag')
+            self.assertEqual(changed['presented']['tag'],'SECOND')
+            self.assertEqual(api.store()[0]['identity'],saved)
+            self.assertFalse(connect(changed,False)['connected'])
+            self.assertEqual(api.store()[0]['identity'],saved)
+            changed=connect(connect()['review'])['review']
+            self.assertTrue(connect(changed)['connected'])
+            self.assertEqual(api.store()[0]['identity']['tag'],'SECOND')
+            self.assertTrue(connect()['connected'])
+            tag='THIRD'
+            read=self.client.get('/api/devices/primary/pages/overview')
+            self.assertEqual(read.status_code,409)
+            self.assertTrue(read.json()['identity_failed'])
+            self.assertNotIn('primary',api.CONNECTIONS)
+            self.assertEqual(connect()['review']['kind'],'service-tag')
+            self.assertEqual(api.store()[0]['identity']['tag'],'SECOND')
+            tag=''
+            self.assertEqual(self.client.post(path,headers=self.origin).status_code,409)
+            ipmi.return_value.probe.assert_not_called()
+        log=(self.directory/'activity.jsonl').read_text()
+        for private in ('synthetic-private',review['token'],'FIRST',saved['fingerprint'],self.client.cookies.get(api.COOKIE)):
+            self.assertNotIn(private,log)
+        self.assertIn('cancelled',log);self.assertIn('service-tag',log)
+
+    def test_review_is_session_bound_expires_and_cannot_be_replayed(self):
+        self.saved_profile()
+        path='/api/devices/primary/connect'
+        def send(body=None):return self.client.post(path,headers=self.origin,json=body)
+        with patch('dracula.stdlib_http.exchange',side_effect=lambda d,*args:d.identity.check_peer(b'new')):
+            body={'token':send().json()['review']['token'],'confirmed':True}
+            self.login()
+            self.assertEqual(send(body).status_code,409)
+            body['token']=send().json()['review']['token']
+            api.PENDING['primary']['expires']=0
+            self.assertEqual(send(body).status_code,409)
+            body['token']=send().json()['review']['token']
+            self.assertEqual(send(body|{'confirmed':False}).status_code,200)
+            self.assertEqual(send(body).status_code,409)
+
+    def test_stale_login_cannot_reappear_after_edit(self):
+        from unittest.mock import Mock
+        self.saved_profile()
+        stale=Mock()
+        def change(*args):
+            profile=api.store()[0]
+            api.persist([profile|{'username':'changed'}])
+            return stale
+        with patch.object(api,'Connection',side_effect=change):
+            self.assertEqual(self.client.post('/api/devices/primary/connect',headers=self.origin).status_code,409)
+        self.assertNotIn('primary',api.CONNECTIONS)
+        stale.close.assert_called_once()
+
+    def test_validation_redacts_secrets_and_last_logout_closes_status(self):
+        from unittest.mock import Mock
+        self.login()
+        for path in ('/api/login','/api/devices'):
+            response=self.client.post(path,headers=self.origin,json={'password':'synthetic-private'*300})
+            self.assertEqual(response.status_code,422)
+            self.assertNotIn('synthetic-private',response.text)
+        connection=Mock()
+        api.CONNECTIONS['primary']=connection
+        self.assertEqual(self.client.post('/api/logout',headers=self.origin).status_code,200)
+        connection.close.assert_called_once()
+
+    def test_activity_requires_signin_and_projects_only_known_fields(self):
+        self.assertEqual(self.client.get('/api/activity').status_code,401)
+        self.login()
+        path=self.directory/'activity.jsonl'
+        row=json.loads(path.read_text().splitlines()[0])
+        with path.open('a') as out:
+            out.write(json.dumps(row|{'extra':'private'})+'\n')
+            out.write(json.dumps(row|{'event':'private'})+'\n')
+            out.write('bad partial line')
+        result=self.client.get('/api/activity')
+        self.assertEqual(len(result.json()),2)
+        self.assertNotIn('private',result.text)
+        self.assertEqual(set(result.json()[0]),{'time','target','event','outcome'})
+        self.assertEqual(path.stat().st_mode&0o777,0o600)
+
+    def test_chunked_body_limit(self):
+        self.login()
+        chunks=iter([b'a'*39000,b'b'*30000])
+        self.assertEqual(self.client.post('/api/devices',headers=self.origin,content=chunks).status_code,413)

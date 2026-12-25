@@ -1,18 +1,18 @@
 FROM python:3.12-slim-bookworm
 ARG BUNDLE_JAVA=false
 LABEL org.opencontainers.image.title="DRACula" \
-      org.opencontainers.image.version="0.1.4" \
+      org.opencontainers.image.version="0.1.5" \
       org.opencontainers.image.licenses="Apache-2.0" \
       org.opencontainers.image.source="https://github.com/Greaper88/DRACula" \
       org.opencontainers.image.description="DRAC 5 and IPMI management with confirmed actions and isolated legacy KVM"
 RUN dpkg --add-architecture i386 && apt-get update && apt-get install -y --no-install-recommends \
-    curl ca-certificates ipmitool xvfb xauth fonts-dejavu-core \
+    ca-certificates ipmitool xvfb xauth fonts-dejavu-core \
     libc6:i386 libstdc++6:i386 libx11-6:i386 libxext6:i386 libxrender1:i386 \
     libxtst6:i386 libxi6:i386 libfreetype6:i386 libfontconfig1:i386 libasound2:i386 \
     && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
 COPY apps/web/requirements.txt /app/apps/web/requirements.txt
-RUN pip install --no-cache-dir -r apps/web/requirements.txt
+RUN pip install --no-cache-dir --upgrade pip==26.3.1 && pip install --no-cache-dir -r apps/web/requirements.txt
 COPY src /app/src
 COPY launcher /app/launcher
 COPY apps/web/static /app/apps/web/static

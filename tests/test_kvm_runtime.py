@@ -62,7 +62,7 @@ class RuntimeCheckTests(unittest.TestCase):
 
     def test_preflight_failure_precedes_creation_of_any_controller_session(self):
         from dracula import desktop_console
-        with patch.dict(os.environ, {'DISPLAY': ':99', 'DRACULA_AUTO_JAVA': '0'}), \
+        with patch('dracula.viewer_sandbox.require_landlock'),patch.dict(os.environ, {'DISPLAY': ':99', 'DRACULA_AUTO_JAVA': '0'}), \
              patch.object(runtime, 'check_display', side_effect=RuntimeError('missing native library')), \
              patch.object(desktop_console, 'ConsoleSession') as session:
             with self.assertRaisesRegex(RuntimeError, 'missing native library'):

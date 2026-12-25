@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.1.5 — security improvements
+
+- Review the DRAC HTTPS certificate before login and track the server service
+  tag with it. Stop on identity changes, including during KVM reconnect.
+- Require fresh credentials for changed addresses and usernames. Offer explicit
+  IPMI-only connections, encrypted defaults and per-device transport choices.
+- Add recent activity in both device managers, restrict the viewer JVM with
+  Linux Landlock and move session files out of persistent runtime caches.
+- Update and pin the web stack, redact validation errors, limit request sizes
+  and close shared status sessions after the last dashboard sign-out.
+- Document the HTTPS and WSS reverse proxy and remaining legacy network risks.
+  Read the [upgrade notes](docs/RELEASE_NOTES.md) before upgrading.
+
 ## 0.1.4 — Serial over LAN
 
 - Add **Open SOL** beside **Open KVM** in the web and desktop apps when an

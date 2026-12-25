@@ -28,3 +28,5 @@ build/
 *.log
 core
 core.*
+activity.jsonl
+activity.previous.jsonl

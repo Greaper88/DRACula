@@ -6,6 +6,7 @@ from dataclasses import dataclass,replace
 from urllib.parse import urlencode
 from xml.etree import ElementTree as ET
 from .field_schema import SPECS,field_spec
+from .identity import IdentityError
 from .status import BY_KEY,SECRET,field_rows,label,FieldRow
 
 TTL=120
@@ -362,7 +363,9 @@ class ConfigEditor:
                     if record.route in ('pefdest','pefemail'):path+='&test=0'
                 if record.route not in ROUTES:raise ConfigError('Unsupported settings form')
                 # This is the sole configuration POST path. Public read clients remain read-only.
+                if hasattr(self.device,'verify_identity'):self.device.verify_identity()
                 try:self.device._exchange(path,payload)
+                except IdentityError:raise
                 except Exception:pass  # A redirect/drop is ambiguous; read back, never repeat the POST.
                 if record.route=='nic' and 'IpAddress' in proposed and proposed['IpAddress']!=self.device.host:
                     self.snapshots.clear()
@@ -370,6 +373,7 @@ class ConfigEditor:
                 try:
                     after=self._read(plan['page']);actual=after.records.get(record.identity())
                     matched=actual is not None and fingerprint(actual)==fingerprint(expected_record(record,proposed))
+                except IdentityError:raise
                 except Exception:matched=False
                 if not matched:
                     self.snapshots.clear()
