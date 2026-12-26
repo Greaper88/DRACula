@@ -28,7 +28,7 @@ public final class Manager extends JFrame {
     final JList<String> machineList=new JList<>(machines);
     final JTabbedPane sections=new JTabbedPane();
     final Map<String,PagePanel> pages=new LinkedHashMap<>();
-    final JLabel banner=new JLabel("Select a machine and connect"), status=new JLabel("Disconnected"), mode=new JLabel("READ-ONLY ACCESS   ·   DRAC 5");
+    final JLabel banner=new JLabel("Select a machine and connect"), status=new JLabel("Disconnected"), mode=new JLabel("DISCONNECTED");
     final JButton theme=new JButton(DesktopTheme.action());
     final JButton connect=new JButton("Connect"), refresh=new JButton("Refresh tab"), console=new JButton("Open KVM window");
     final JButton sol=new JButton("Open SOL");
@@ -78,6 +78,10 @@ public final class Manager extends JFrame {
         refresh.addActionListener(e->loadSelected(true));console.addActionListener(e->openConsole());
         sol.addActionListener(e->openSol());
         sections.addChangeListener(e->loadSelected(false));
+        addWindowStateListener(e->{
+            PagePanel panel=pages.get("hardware");
+            if(panel!=null)panel.hardware.scheduleRefresh();
+        });
         search.getDocument().addDocumentListener(new DocumentListener(){public void insertUpdate(DocumentEvent e){filter();}public void removeUpdate(DocumentEvent e){filter();}public void changedUpdate(DocumentEvent e){filter();}});
         machineList.addListSelectionListener(e->{if(!e.getValueIsAdjusting()&&!syncingDevices){syncingDevices=true;deviceSelector.setSelectedItem(machineList.getSelectedValue());syncingDevices=false;disconnect();DeviceStore.Profile selected=devices.profiles.get(machineList.getSelectedValue());banner.setText(selected==null?"Select a machine":selected.toString());}});
         deviceSelector.addActionListener(e->{if(!syncingDevices)machineList.setSelectedValue(deviceSelector.getSelectedItem(),true);});
@@ -85,7 +89,7 @@ public final class Manager extends JFrame {
         loadMachines();
         placeholder();availability(false);DesktopTheme.applyTree(this);
     }
-    void placeholder(){sections.removeAll();JLabel empty=new JLabel("Connect to load the machine’s DRAC tabs and current status.",SwingConstants.CENTER);DesktopTheme.style(empty,"muted");sections.addTab("Overview",empty);}
+    void placeholder(){sections.removeAll();JLabel empty=new JLabel("Connect to see the available tabs and current status.",SwingConstants.CENTER);DesktopTheme.style(empty,"muted");sections.addTab("Overview",empty);}
     void availability(boolean on){refresh.setEnabled(on);console.setEnabled(on&&kvmSupported);console.setVisible(on&&kvmSupported);sol.setVisible(on&&solSupported);sol.setEnabled(on&&solSupported);connect.setText(on?"Disconnect":"Connect");}
     static DeviceStore openStore(Path directory){try{return new DeviceStore(directory);}catch(IOException e){throw new IllegalStateException("Cannot open device profiles",e);}}
     void loadMachines(){reloadProfiles(machineList.getSelectedValue());}
@@ -164,7 +168,7 @@ public final class Manager extends JFrame {
     void editProfile(String previous){
         DeviceStore.Profile old=previous==null?null:devices.profiles.get(previous);
         if(old!=null&&old.saved()&&!unlockVault())return;
-        JTextField name=new JTextField(old==null?"DRAC 5":old.name()),host=new JTextField(old==null?"":old.host()),user=new JTextField(old==null?"root":old.user());
+        JTextField name=new JTextField(old==null?"Controller":old.name()),host=new JTextField(old==null?"":old.host()),user=new JTextField(old==null?"root":old.user());
         JPasswordField secret=new JPasswordField();char[] stored=old==null?new char[0]:devices.password(old.host());secret.setText(new String(stored));Arrays.fill(stored,'\0');
         clearOnChange(secret,host,user);
         String[] policies={"strict","encrypted","legacy"};
@@ -261,7 +265,9 @@ public final class Manager extends JFrame {
     }
     void disconnect(){
         if(settingsInProgress()){status.setText("Finish or cancel the settings review first.");return;}
-        ++generation;Bridge old=bridge;bridge=null;mode.setText("READ-ONLY ACCESS · DRAC 5");
+        PagePanel overview=pages.get("hardware");
+        if(overview!=null)overview.hardware.autoRefresh.setSelected(false);
+        ++generation;Bridge old=bridge;bridge=null;mode.setText("DISCONNECTED");
         if(consoleStatus!=null){consoleStatus.cancelled=true;consoleStatus.dispose();consoleStatus=null;}
         if(solDialog!=null){solDialog.dispose();solDialog=null;}
         synchronized(consoles){for(Process process:consoles)process.destroy();}
@@ -275,18 +281,21 @@ public final class Manager extends JFrame {
             String section=r.fields[1];JTabbedPane group=groups.get(section);
             if(group==null){group=new JTabbedPane();group.addChangeListener(e->loadSelected(false));groups.put(section,group);sections.addTab(section,group);}
             PagePanel panel=new PagePanel(r.fields[0],r.fields[2],r.fields[3]);panel.apply.addActionListener(e->applySettings(panel));panel.powerAction=action->reviewAction(panel,action);pages.put(panel.key,panel);group.addTab(r.fields[2],panel);
+            if(panel.hardware!=null)panel.hardware.onRefresh(()->{
+                if(selected()==panel&&!panel.loading&&!settingsInProgress()&&isEnabled())loadSelected(true);
+            });
         }
         rebuilding=false;
     }
     PagePanel selected(){Component c=sections.getSelectedComponent();return c instanceof JTabbedPane t && t.getSelectedComponent() instanceof PagePanel p?p:null;}
-    void filter(){PagePanel p=selected();if(p!=null){String term=search.getText();p.sorter.setRowFilter(term.isBlank()?null:RowFilter.regexFilter("(?i)"+java.util.regex.Pattern.quote(term)));}}
+    void filter(){PagePanel p=selected();if(p!=null){String term=search.getText();if(p.hardware!=null){p.hardware.filter(term);return;}p.sorter.setRowFilter(term.isBlank()?null:RowFilter.regexFilter("(?i)"+java.util.regex.Pattern.quote(term)));}}
     void loadSelected(boolean force){
         if(rebuilding||bridge==null)return;PagePanel panel=selected();if(panel==null||panel.loading||(!force&&panel.loaded)){filter();return;}
         if(panel.busy)return;
         if(force&&panel.dirty()&&JOptionPane.showConfirmDialog(this,panel.needsCheck?"The submission was not verified. Discard the draft and read current settings?":"Discard staged changes and refresh? Nothing has been sent.","Discard staged changes",JOptionPane.OK_CANCEL_OPTION)!=JOptionPane.OK_OPTION)return;
-        panel.loading=true;panel.message.setText("Reading current status…");int request=generation;Bridge current=bridge;
+        panel.loading=true;panel.message.setText(panel.hardware==null?"Reading current status…":"Reading IPMI sensors and thresholds… Large sensor lists may take a minute.");int request=generation;Bridge current=bridge;
         executor.submit(()->{
-            try {List<Record> result=current.readPage(panel.key);SwingUtilities.invokeLater(()->{if(request!=generation)return;List<String> errors=new ArrayList<>();for(Record r:result)if(r.kind.equals("ERROR"))errors.add(r.fields[0]);applyCapabilities(result);panel.loadRecords(result,validHost(connectedHost));panel.loaded=true;panel.loading=false;String time=LocalTime.now().format(DateTimeFormatter.ofPattern("HH:mm:ss"));panel.message.setText(errors.isEmpty()?"Updated "+time+" · "+panel.model.getRowCount()+" fields":"Unavailable / partial: "+String.join(" · ",errors));status.setText(errors.isEmpty()?"Connected to "+connectedHost+" · Updated "+time:"Some fields could not be read; see tab status");filter();if(selected()!=panel)loadSelected(false);});}
+            try {List<Record> result=current.readPage(panel.key);SwingUtilities.invokeLater(()->{if(request!=generation)return;List<String> errors=new ArrayList<>();for(Record r:result)if(r.kind.equals("ERROR"))errors.add(r.fields[0]);applyCapabilities(result);panel.loadRecords(result,validHost(connectedHost));panel.loaded=true;panel.loading=false;String time=LocalTime.now().format(DateTimeFormatter.ofPattern("HH:mm:ss"));panel.message.setText(errors.isEmpty()?"Updated "+time+" · "+panel.model.getRowCount()+(panel.hardware==null?" fields":" sensors"):"Unavailable / partial: "+String.join(" · ",errors));status.setText(errors.isEmpty()?"Connected to "+connectedHost+" · Updated "+time:"Some fields could not be read; see tab status");filter();if(selected()!=panel)loadSelected(false);});}
             catch(Exception e){SwingUtilities.invokeLater(()->{if(request==generation){panel.loading=false;if(e instanceof IdentityFailure){disconnect();status.setText(e.getMessage());return;}panel.message.setText("Read failed: "+e.getMessage());}});}
         });
     }
@@ -302,7 +311,8 @@ public final class Manager extends JFrame {
                 solSupported=r.fields.length>=4&&r.fields[3].equals("true");
                 console.setVisible(kvmSupported);console.setEnabled(bridge!=null&&kvmSupported);
                 sol.setVisible(solSupported);sol.setEnabled(bridge!=null&&solSupported&&!settingsInProgress());
-                mode.setText(r.fields[2]+(r.fields.length>4&&!r.fields[4].isEmpty()?" · "+r.fields[4]:"")+" · "+(r.fields[1].equals("true")?"CONFIRMED SETTINGS":"STATUS AND CONFIRMED POWER"));
+                boolean powerAvailable=r.fields.length<7||r.fields[6].equals("true");
+                mode.setText(r.fields[2]+(r.fields.length>4&&!r.fields[4].isEmpty()?" · "+r.fields[4]:"")+" · "+(r.fields[1].equals("true")?"CONFIRMED SETTINGS":powerAvailable?"STATUS AND CONFIRMED POWER":"READ ONLY"));
             }
         }
         if(supported.isEmpty())return;
@@ -413,6 +423,7 @@ public final class Manager extends JFrame {
     static final class PagePanel extends JPanel {
         java.util.function.Consumer<String> powerAction=action->{};String powerRevision="";
         final Map<String,JButton> powerButtons=new LinkedHashMap<>();final Map<String,Boolean> powerEnabled=new HashMap<>();
+        final HardwareView hardware;
         final String key;boolean allowEdits=false,busy=false,loadingData=false,needsCheck=false;
         final DefaultTableModel model=new DefaultTableModel(new String[]{"Group / record","Field","Value","Access"},0){public boolean isCellEditable(int r,int c){return c==2&&allowEdits&&!busy&&getValueAt(r,c) instanceof FieldCells.Value value&&value.edit()!=null;}};
         final JTable table=new JTable(model);final TableRowSorter<DefaultTableModel> sorter=new TableRowSorter<>(model);final JLabel message=new JLabel("Not loaded yet"),pending=new JLabel(""),note=new JLabel("Configurable fields and actions stay locked during read-only access.");
@@ -423,8 +434,17 @@ public final class Manager extends JFrame {
             table.setRowSorter(sorter);table.setRowHeight(36);table.setFillsViewportHeight(true);table.setShowGrid(false);table.setIntercellSpacing(new Dimension(0,0));table.getTableHeader().setReorderingAllowed(false);
             table.getColumnModel().getColumn(0).setPreferredWidth(280);table.getColumnModel().getColumn(1).setPreferredWidth(220);table.getColumnModel().getColumn(2).setPreferredWidth(230);table.getColumnModel().getColumn(3).setPreferredWidth(180);
             table.setDefaultRenderer(Object.class,new FieldCells.Renderer());table.getColumnModel().getColumn(2).setCellEditor(new FieldCells.Editor());
-            add(new JScrollPane(table),BorderLayout.CENTER);JPanel foot=new JPanel(new BorderLayout(0,9));foot.setOpaque(false);DesktopTheme.style(message,"muted");foot.add(message,BorderLayout.NORTH);
+            hardware=key.equals("hardware")?new HardwareView(table,sorter):null;
+            if(hardware!=null){
+                remove(name);add(hardware,BorderLayout.NORTH);
+                note.setText("IPMI · Trends show up to 30 consecutive readings from this connection.");
+            }
+            JScrollPane scroll=new JScrollPane(table);scroll.setColumnHeaderView(table.getTableHeader());add(scroll,BorderLayout.CENTER);JPanel foot=new JPanel(new BorderLayout(0,9));foot.setOpaque(false);DesktopTheme.style(message,"muted");foot.add(message,BorderLayout.NORTH);
             JPanel controls=new JPanel(new FlowLayout(FlowLayout.LEFT,6,4));controls.setOpaque(false);controls.add(pending);controls.add(apply);controls.add(discard);
+            if(hardware!=null){
+                hardware.autoRefresh.setToolTipText("Runs while the health overview is visible. Disconnecting turns it off.");
+                controls.add(hardware.autoRefresh);
+            }
             apply.setVisible(false);discard.setVisible(false);discard.addActionListener(e->{if(table.isEditing())table.getCellEditor().cancelCellEditing();for(int r=0;r<model.getRowCount();r++)if(model.getValueAt(r,2) instanceof FieldCells.Value value&&value.edit()!=null)model.setValueAt(value.changed(value.edit().initial),r,2);});
             if(key.equals("power")){String[] ids={"on","off","cycle","reset","soft"};String[] labels={"Power on","Power off","Power cycle","Reset","Graceful shutdown"};for(int i=0;i<ids.length;i++){String id=ids[i];JButton button=new JButton(labels[i]);button.setEnabled(false);button.addActionListener(e->powerAction.accept(id));powerButtons.put(id,button);controls.add(button);}}
 
@@ -432,6 +452,11 @@ public final class Manager extends JFrame {
             model.addTableModelListener(e->{if(!loadingData)updatePending();});
         }
         void loadRecords(List<Record> records,boolean writable){
+            if(hardware!=null){
+                loadingData=true;
+                try{hardware.load(records);}finally{loadingData=false;}
+                return;
+            }
             powerEnabled.clear();powerRevision="";powerButtons.values().forEach(button->button.setVisible(false));
             for(Record r:records){if(r.kind.equals("POWER")&&r.fields.length==3)powerRevision=r.fields[0];if(r.kind.equals("POWER_ACTION")&&r.fields.length==5&&powerButtons.containsKey(r.fields[0])){powerButtons.get(r.fields[0]).setVisible(true);powerEnabled.put(r.fields[0],r.fields[2].equals("true"));powerButtons.get(r.fields[0]).setToolTipText(r.fields[3].isBlank()?"Review via "+r.fields[4]:r.fields[3]);}}
             loadingData=true;Map<String,FieldCells.Edit> editors=new HashMap<>();

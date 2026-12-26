@@ -44,7 +44,7 @@ class WebTests(unittest.TestCase):
         self.assertEqual(self.client.get('/api/devices').status_code,401)
         self.assertEqual(self.client.post('/api/login',json={'password':'test-password'},headers={'Origin':'http://evil.invalid'}).status_code,403)
         self.login();self.assertIn('HttpOnly',self.client.cookies.jar._cookies['testserver.local']['/'][api.COOKIE]._rest)
-        self.assertEqual(len(self.client.get('/api/catalog').json()),28)
+        self.assertEqual(len(self.client.get('/api/catalog').json()),31)
     def test_https_proxy_origin_cookie_and_logout(self):
         from starlette.websockets import WebSocketDisconnect
         from unittest.mock import Mock
@@ -250,12 +250,32 @@ class WebTests(unittest.TestCase):
     def test_capabilities_and_power_metadata_are_normalized_without_credentials(self):
         import threading
         from unittest.mock import Mock
-        self.login();m=Mock();m.capabilities.return_value={'pages':['overview','power'],'kvm':False,'settings':False,'source':'IPMI','sol':False};m.power_model={'state':'ON','revision':'opaque','actions':[]}
+        self.login();m=Mock(source='IPMI');m.capabilities.return_value={'pages':['overview','power'],'kvm':False,'settings':False,'source':'IPMI','sol':False};m.power_model={'state':'ON','revision':'opaque','actions':[]}
         c=Mock();c.management=m;c.lock=threading.RLock();c.page.return_value=([],[]);api.CONNECTIONS['primary']=c
         r=self.client.get('/api/devices/primary/capabilities');self.assertEqual(r.json()['pages'],['overview','power']);self.assertFalse(r.json()['kvm'])
         r=self.client.get('/api/devices/primary/pages/power');self.assertEqual(r.json()['power']['state'],'ON');self.assertEqual(r.json()['capabilities']['source'],'IPMI')
         m.http_ready=False
         self.assertEqual(self.client.post('/api/devices/primary/kvm',headers=self.origin).status_code,409)
+
+    def test_hardware_api_reports_ipmi_without_replacing_drac_capabilities(self):
+        import threading
+        from unittest.mock import Mock
+        from dracula.hardware import SensorHistory, parse_sdr
+        path='/api/devices/primary/pages/hardware'
+        self.assertEqual(self.client.get(path).status_code,401)
+        self.login()
+        c=Mock(lock=threading.RLock())
+        c.management.source='IPMI'
+        c.management.power_model=None
+        c.management.capabilities.return_value={'pages':['overview','hardware'],'source':'DRAC HTTP','kvm':True}
+        c.page.return_value=(SensorHistory().rows(parse_sdr('Fan|01h|lnc|7.1|520 RPM')),[])
+        api.CONNECTIONS['primary']=c
+        body=self.client.get(path).json()
+        self.assertTrue(body['read_only'] and body['capabilities']['kvm'])
+        self.assertEqual(body['source'],'IPMI')
+        self.assertEqual(body['rows'][0]['sensor']['level'],'warning')
+        self.assertEqual(body['rows'][0]['sensor']['history'],[520])
+        self.assertIsNone(body['rows'][0]['edit'])
 
     def test_sol_requires_session_and_origin_and_closes_only_its_worker(self):
         import threading

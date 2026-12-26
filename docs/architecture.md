@@ -116,6 +116,33 @@ are hidden; supported power actions that are invalid for the current state are
 gray. SOL requires enabled Serial over LAN and an encrypted RMCP+ transport.
 Redfish remains future work.
 
+The IPMI adapter discovers chassis status, field-replaceable unit (FRU)
+inventory and the sensor repository once per connection. A repository count
+lets it defer a full scan until the health page opens. Where the count is
+unavailable, it checks for readable sensor records. Discovery reuses normalized
+FRU fields for the initial view. A refresh rereads the inventory.
+
+The hardware page reads decoded sensor states with `sdr elist all`. It pairs
+them with the limits from `sensor list` using name and occurrence in repository
+order. It drops ambiguous matches when duplicate counts or units differ. The
+sensor list also provides a fallback when decoded states are unavailable.
+Both clients display the controller's severity. Unknown codes stay visible.
+An IPMI hardware read leaves an existing DRAC session and its capabilities intact.
+
+The adapter keeps thresholds for a stable sensor roster, up to 1,024 sensors,
+and 30 consecutive values for each numeric input. Refresh samples are evenly
+spaced on the chart regardless of elapsed time. A missing reading breaks the
+trend. Disconnecting clears the samples. The web app shares the device
+connection across dashboard sessions. Hardware reads have no submit route.
+
+Both clients offer a 60-second timer for the health overview. It starts off
+for each connection. The interval runs from the start of one request to the
+next, with no catch-up requests. Each client skips ticks while its previous
+read is still pending. Hiding the overview pauses the timer. Returning starts
+a fresh interval. The timer only calls the existing page read and never
+starts a new device connection. Multiple visible browser tabs can request
+their own samples through the same serialized connection.
+
 An IPMI-only backend needs `ipmitool`; Docker installs it from Debian. Native
 installs use a system-provided executable on PATH. Passwords use only the child's
 environment, never command arguments; child diagnostics and raw status output

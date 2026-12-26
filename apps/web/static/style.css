@@ -40,3 +40,39 @@ dialog{background:var(--surface)}input::placeholder{color:var(--subtle)}input,se
 #activity-dialog{width:min(94vw,800px)}
 #activity-dialog table{min-width:540px}
 #activity-dialog .review-table{max-height:60vh;overflow:auto}
+
+/* IPMI hardware health */
+.sensor-tools,.sensor-counts{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.sensor-tools{justify-content:space-between;padding:18px 24px 0}
+.sensor-counts button,.sensor-filter{font-size:12px;padding:8px 12px;background:var(--raised)}
+.sensor-counts button{display:flex;align-items:center;gap:8px;font-weight:500}
+.sensor-counts button[aria-pressed=true]{background:var(--accent-soft);border-color:var(--accent-text)}
+.sensor-counts strong{font-size:17px;font-variant-numeric:tabular-nums}
+.sensor-counts .critical strong,.sensor-status.critical{color:var(--danger)}
+.sensor-counts .warning strong,.sensor-status.warning{color:var(--warning)}
+.sensor-counts .ok strong,.sensor-status.ok{color:var(--green)}
+.sensor-filter{min-width:140px}
+.sensor-note,.sensor-empty{font-size:12px;color:var(--muted);margin:14px 24px}
+.sensor-table{min-width:750px;table-layout:fixed}
+.sensor-table th,.sensor-table td{padding:10px 16px;font-size:12px}
+.sensor-table th{width:19%;text-transform:uppercase;font-size:10px}
+.sensor-table th:first-child{width:24%}
+.sensor-table th:last-child{width:23%}
+.sensor-table th:nth-child(4){width:15%}
+.sensor-table small{display:block;color:var(--muted);font-size:11px}
+.sensor-reading{font-weight:650;font-variant-numeric:tabular-nums}
+.sensor-status{display:inline-block;padding:3px 8px;border-radius:5px;color:var(--muted);background:var(--raised);font-weight:600}
+.sensor-status.ok{background:var(--success-bg)}
+.sensor-status.critical{background:var(--danger-bg)}
+.sensor-status.warning{background:var(--warning-bg)}
+.sensor-limits,.sensor-trend{font-size:11px;color:var(--muted)}
+.sensor-limits summary{cursor:pointer;color:var(--accent-text);font-weight:600}
+.sensor-limits details>div{margin-top:4px}
+.sensor-trend svg{display:block;width:100%;max-width:105px;fill:none;stroke:var(--accent-text);stroke-linejoin:round;stroke-width:2}
+@media(max-width:720px){.sensor-tools{padding:14px 16px 0}.sensor-counts{gap:6px}.sensor-counts button{padding:5px 9px}.sensor-note{margin:12px 16px}}
+
+.panel-filters{display:flex;align-items:center;flex-wrap:wrap;justify-content:flex-end;gap:12px 20px}
+#auto-refresh-control{display:flex;align-items:center;gap:7px;cursor:pointer;font-size:12px;color:var(--ink)}
+#auto-refresh-control[hidden]{display:none}
+#auto-refresh{margin:0;width:16px;height:16px;cursor:pointer;accent-color:var(--accent-bg)}
+@media(max-width:720px){.panel-filters{width:100%;justify-content:flex-start}}

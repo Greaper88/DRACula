@@ -1,4 +1,8 @@
-# Release validation — 0.1.2 preview
+# Release validation
+
+See the [0.1.6 release checks](#016-release-checks) for the current preview.
+
+## 0.1.2 preview
 
 Prepared October 31, 2026 (America/Chicago). This release pass used offline
 fixtures and isolated local containers/displays. No management-controller request
@@ -16,7 +20,7 @@ python3 -m venv .venv
 PYTHON_BIN=.venv/bin/python ./scripts/check.sh
 ```
 
-The current pass completed **117 Python tests**, **29 browser logic tests** and
+The 0.1.2 pass completed **117 Python tests**, **29 browser logic tests** and
 **six Java test programs** without skips. Coverage includes parsers, profile/vault
 handling, empty first-run lists, last-profile removal/restart, confirmation binding,
 power state/permissions, reconnect/cleanup, input gates, geometry, themes, portable
@@ -220,3 +224,46 @@ remained after the interrupted desktop attempt. It cleared without intervention
 by the check after the five-minute idle timeout. The final check found no
 other logins and confirmed the host was still on. Remote input and non-Linux
 hosts remain untested for this candidate.
+
+## 0.1.6 release checks
+
+December 25, 2026 on Linux x86-64. The offline suite passed 163 Python tests,
+34 browser logic tests and seven Java test programs. Synthetic data covered
+duplicate names, missing sensors, discrete states, thresholds, filtering,
+bounded history, IPMI-only devices and DRAC sessions with IPMI hardware tabs.
+Firefox displayed the health page in both themes and retained the status
+filter across refresh. Swing rendered the sensor panel at two widths.
+
+The desktop JAR prepared a clean private backend from a cached, checksum-verified
+archive. Its embedded bridge and the network-disabled AMD64 Docker backend
+each read a synthetic controller twice and started a new history on reconnect.
+Both Compose files validated. The non-root image contained the IPMI helper,
+web assets and notices, with no saved profiles or bundled Java.
+
+Authorized hardware checks used only status and inventory reads. Three
+PowerEdge controllers returned 99 sensors each. One live IPMI-only connection
+returned 47 FRU fields and 22 numeric trends. Its first sensor read took
+about 31 seconds and the second about 16 seconds. Two PiKVM devices returned
+chassis status without usable sensor or FRU data. An ASUS workstation's BMC
+was reachable through its local IPMI device. Replaying its readings produced
+39 sensor rows with two low-speed fan alerts and four unavailable readings.
+The workstation could not reach its own BMC over the LAN, so that network
+path remains unverified. The apps still use network IPMI. No console,
+power or configuration operation was used in this pass.
+
+### December 26, 2026 — optional hardware auto-refresh
+
+The Linux desktop JAR and the AMD64 Docker dashboard in Firefox each opened
+the IPMI-only health overview on one authorized controller. After 61 seconds
+at the default setting, each still showed a single sample. With auto-refresh
+enabled, reads began at approximately 60 and 120 seconds in both apps.
+All 22 numeric sensors out of 99 records accumulated three samples. The
+desktop retained the selected fan and the browser retained expanded limits.
+Switching desktop tabs paused and resumed the timer. Separate checks found
+no further samples for 62 seconds after switching the timer off in either
+app. These checks used read-only IPMI status requests and temporary local
+profiles.
+
+The offline suite passed 163 Python tests, 36 browser logic tests and seven
+Java test programs. It covers the default state, the timer interval, hidden
+views, overlapping reads and switching away from the monitored device.

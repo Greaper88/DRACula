@@ -20,9 +20,12 @@ class Page:
 PAGES = (
     Page('overview','System','Overview',('sysinfo',)),
     Page('power','System','Power',('power',),('Power on','Power off','Power cycle','Reset','Graceful shutdown')),
+    Page('chassis','System','Chassis',()),
     Page('sel','Logs','System events',('sel',),('Clear system event log',)),
     Page('post','Logs','POST history',('postlog',)),
     Page('raclog','Logs','DRAC events',('raclog',),('Clear DRAC log',)),
+    Page('hardware','Hardware','Health overview',()),
+    Page('fru','Hardware','FRU inventory',()),
     Page('battery','Hardware','Batteries',('listbat',)),
     Page('fans','Hardware','Fans',('listfan',)),
     Page('intrusion','Hardware','Intrusion',('intrlist',)),
@@ -31,7 +34,7 @@ PAGES = (
     Page('supplies','Hardware','Power supplies',('pwrsup',)),
     Page('temperatures','Hardware','Temperatures',('listtemp',)),
     Page('voltages','Hardware','Voltages',('listvolt',)),
-    Page('rac','Controller','DRAC information',('rac',),('Reset controller',)),
+    Page('rac','Controller','Controller information',('rac',),('Reset controller',)),
     Page('network','Controller','Network',('nic',),('Apply network settings',)),
     Page('services','Controller','Services',('services',),('Apply service settings',)),
     Page('serial','Controller','Serial',('serial',),('Apply serial settings',)),
@@ -122,6 +125,7 @@ class FieldRow:
     evidence: str = ''
     key: str = ''
     edit: dict | None = None
+    sensor: dict | None = None
 
 def field_rows(data: bytes, endpoint='', capture=None, *, root=None) -> list[FieldRow]:
     """Retain repeated log/sensor records; never execute device XSL or HTML."""

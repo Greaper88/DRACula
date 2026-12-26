@@ -7,11 +7,10 @@ and supplies standard BMC status/power. Future Redfish adapters belong here, not
 in either UI. A failed write is never routed to a second adapter.
 """
 from .configuration import ConfigEditor
-from .ipmi import IpmiAdapter,LABELS
+from .ipmi import IpmiAdapter,LABELS,HARDWARE_PAGES,READS,IpmiError
 from .identity import IdentityError
 from .power import Drac5Power,PowerController
 from .status import BY_KEY,fetch_page,FieldRow
-from .ipmi import READS
 from .sol import available as sol_available
 
 class ManagementSession:
@@ -35,6 +34,8 @@ class ManagementSession:
         self.editor=ConfigEditor(device)
         self.power=PowerController(device.host,Drac5Power(device) if self.http_ready else None,self.ipmi)
         self.power_model=None;self._ipmi_pages=None
+        self.ipmi_only=ipmi_only
+        self._hardware_pages=None
         self._sol_access=None
         self._sol_checked=False
     def sol_access(self):
@@ -44,20 +45,30 @@ class ManagementSession:
         return self._sol_access
     def capabilities(self):
         sol=bool(self.sol_access())
+        if self._hardware_pages is None:
+            self._hardware_pages=self.ipmi.discover_hardware()
         transport={'ipmi_transport':self.ipmi.transport_label,
                    'sol_transport':LABELS.get(self._sol_access[0],'') if sol else ''}
-        if self.http_ready:return {**transport,'pages':list(BY_KEY),'kvm':True,'settings':True,'source':'DRAC HTTP','sol':sol}
+        if self.http_ready:
+            pages=[key for key in BY_KEY if key not in HARDWARE_PAGES or key in self._hardware_pages]
+            return {**transport,'pages':pages,'kvm':True,'settings':True,'source':'DRAC HTTP','sol':sol}
         if self._ipmi_pages is None:
-            self._ipmi_pages=['power']
+            self._ipmi_pages=['power',*sorted(self._hardware_pages)]
             for key in READS:
                 if key=='power':continue
+                if READS[key][0]=='sdr' and 'hardware' not in self._hardware_pages:continue
                 try:
                     rows,errors=self.ipmi.page(key)
                     if rows and not errors:self._ipmi_pages.append(key)
                 except Exception:pass
-        return {**transport,'pages':self._ipmi_pages,'kvm':False,'settings':False,'source':'IPMI','sol':sol}
+        return {**transport,'pages':self._ipmi_pages,'kvm':False,'settings':False,'source':'IPMI','sol':sol,
+                'power_control':self.ipmi.privilege=='ADMINISTRATOR'}
     def page(self,key):
         self.power_model=None
+        if key in HARDWARE_PAGES:
+            self.source='IPMI'
+            try:return self.ipmi.page(key)
+            except IpmiError:return [],['IPMI hardware information is unavailable.']
         if key=='power':
             self.power_model=self.power.status();p=self.power_model;self.source=p['source']
             if self.source=='IPMI':self.http_ready=False
@@ -75,6 +86,7 @@ class ManagementSession:
             self.http_ready=False
         try:
             rows,errors=self.ipmi.page(key);self.source='IPMI'
+            if self.ipmi_only:return rows,errors
             return rows,['DRAC HTTP unavailable; showing supported IPMI status only.',*errors]
         except Exception:return [],['This page is unavailable through DRAC HTTP and IPMI.']
     def close(self):

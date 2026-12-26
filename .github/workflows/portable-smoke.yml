@@ -5,7 +5,7 @@ on:
       tag:
         description: Published preview tag to validate
         required: true
-        default: v0.1.5
+        default: v0.1.6
 permissions:
   contents: read
 jobs:

@@ -4,8 +4,9 @@ Manage Dell DRAC 5 and IPMI controllers from your browser or desktop. DRACula
 opens the legacy KVM console and IPMI Serial over LAN (SOL), reads hardware
 status, and provides reviewed settings and power controls.
 
-**[0.1.5 public preview](https://github.com/Greaper88/DRACula/releases/tag/v0.1.5)**
-adds controller identity checks, activity records and KVM filesystem isolation.
+**[0.1.6 public preview](https://github.com/Greaper88/DRACula/releases/tag/v0.1.6)**
+adds an IPMI hardware overview, sensor trends, optional 60-second refresh
+and field-replaceable unit (FRU) inventory to both apps.
 Read the [upgrade notes](docs/RELEASE_NOTES.md) and back up your profiles
 and credential keys before switching versions.
 
@@ -20,7 +21,7 @@ supported DRAC 5 KVM profile requires viewer encryption to be off.
 See [security limits](SECURITY.md)
 and the [0.1.4 security review](docs/security-review-0.1.4.md).
 
-## Device security in 0.1.5
+## Device security
 
 Choose **Manage devices → Edit** to inspect a trusted fingerprint, service tag
 and acceptance time or to select **IPMI only**. A changed certificate or tag
@@ -29,7 +30,7 @@ username changes require fresh credentials. Use **Manage devices → Activity**
 to see recent events. Each installation keeps its own records.
 
 IPMI defaults to encrypted RMCP+ suites 17 and 3. A strict option limits it
-to suite 17. Unencrypted LAN fallback requires explicit opt-in. KVM now
+to suite 17. Unencrypted LAN fallback requires explicit opt-in. KVM
 requires Linux x86-64 with Landlock ABI 3 or later on the host.
 
 ## What works
@@ -48,16 +49,41 @@ IPMI-only devices show the supported status and power pages. DRAC KVM and vendor
 configuration are hidden when unavailable. Redfish, firmware flashing,
 virtual-media mounting, log clearing and controller resets are not implemented.
 
+## IPMI hardware overview
+
+Choose **Manage devices → IPMI only** for a standard BMC, including a server
+without a DRAC card. Use the BMC's management address and enable IPMI over LAN
+on the controller before connecting. Docker includes `ipmitool`. The desktop
+app needs it on the system PATH. With a DRAC and IPMI at the same address,
+leave **IPMI only** unchecked to keep the vendor tabs and graphical KVM.
+
+- **Hardware → Health overview** groups detected sensors by type. Filter by
+  group or status, search by name, and inspect a sensor's reported limits.
+  Missing readings stay separate from warnings and critical alerts.
+- **Refresh** adds a point to each numeric trend. For hands-free monitoring,
+  enable **Auto-refresh every 60 seconds** on the health overview. It starts
+  off, pauses when you leave the overview, and resets when you disconnect or
+  switch devices. Slow reads skip the next tick. The last 30 consecutive
+  readings stay in memory for the device connection.
+- **System → Chassis** shows reported power and fault indicators.
+  **Hardware → FRU inventory** lists available field-replaceable units, board
+  and product details. Controllers with limited IPMI support may only expose
+  a few pages.
+
+These pages are read-only. A low RPM alert reflects the controller's thresholds.
+Check the installed fan's specifications before diagnosing a failure. Speed
+alone cannot identify the fan model or its control method.
+
 ## Web app: published Docker image
 
-Use [`ghcr.io/greaper88/dracula:0.1.5`](https://github.com/Greaper88/DRACula/pkgs/container/dracula)
+Use [`ghcr.io/greaper88/dracula:0.1.6`](https://github.com/Greaper88/DRACula/pkgs/container/dracula)
 on Linux AMD64. Save [compose.release.yaml](compose.release.yaml) as
 `compose.yaml` or copy the following configuration.
 
 ```yaml
 services:
   dracula:
-    image: ghcr.io/greaper88/dracula:0.1.5
+    image: ghcr.io/greaper88/dracula:0.1.6
     platform: linux/amd64
     init: true
     ports:
@@ -106,14 +132,14 @@ A saved profile never connects automatically.
 
 ## Desktop app: one executable JAR
 
-Download **[DRACula-0.1.5.jar](https://github.com/Greaper88/DRACula/releases/download/v0.1.5/DRACula-0.1.5.jar)**
-and [SHA256SUMS](https://github.com/Greaper88/DRACula/releases/download/v0.1.5/SHA256SUMS)
-from [Releases](https://github.com/Greaper88/DRACula/releases/tag/v0.1.5).
+Download **[DRACula-0.1.6.jar](https://github.com/Greaper88/DRACula/releases/download/v0.1.6/DRACula-0.1.6.jar)**
+and [SHA256SUMS](https://github.com/Greaper88/DRACula/releases/download/v0.1.6/SHA256SUMS)
+from [Releases](https://github.com/Greaper88/DRACula/releases/tag/v0.1.6).
 Install Java 17 or newer, then double-click the JAR where your OS associates JAR
 files with Java. The equivalent command is:
 
 ```sh
-java -jar DRACula-0.1.5.jar
+java -jar DRACula-0.1.6.jar
 ```
 
 No source checkout or separate Python installation is needed. First launch

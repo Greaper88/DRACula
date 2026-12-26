@@ -6,6 +6,39 @@ const state={devices:[],catalog:[],fullCatalog:[],capabilities:null,power:null,d
 const icons={System:'▦',Logs:'▤',Hardware:'◈',Controller:'▣',Access:'♙',Alerts:'♧',Console:'▻',Maintenance:'⚙'};
 const show=(id,yes)=>{$(id).hidden=!yes;};
 const text=(id,value)=>{$(id).textContent=value;};
+// One opt-in per connected device in this browser tab. Never queue missed ticks.
+let autoDevice=null, hardwareTimer=null;
+const hardwareReads=new Map();
+function scheduleHardware(){
+ clearInterval(hardwareTimer);hardwareTimer=null;
+ const device=current();
+ const visible=Boolean(device?.connected&&state.page==='hardware'&&state.capabilities?.pages.includes('hardware'));
+ const enabled=visible&&autoDevice===device.id;
+ show('auto-refresh-control',visible);
+ $('auto-refresh').checked=enabled;
+ text('refresh-mode',enabled?'Every 60 seconds':'Refreshes on your request');
+ if(!enabled||document.hidden)return;
+ hardwareTimer=setInterval(()=>{
+  if(document.hidden||state.device!==device.id||autoDevice!==device.id||state.page!=='hardware')return;
+  if(!current()?.connected||state.settingsBusy||state.drafts.size||hardwareReads.has(device.id)||document.querySelector('dialog[open]'))return;
+  loadPage();
+ },60_000);
+}
+function stopHardware(){
+ autoDevice=null;
+ clearInterval(hardwareTimer);hardwareTimer=null;
+ $('auto-refresh').checked=false;
+ show('auto-refresh-control',false);
+ text('refresh-mode','Refreshes on your request');
+}
+function readHardware(id){
+ // Reuse an unfinished read if the user returns to this tab before it completes.
+ if(!hardwareReads.has(id)){
+  const read=api(`/devices/${id}/pages/hardware`).finally(()=>{if(hardwareReads.get(id)===read)hardwareReads.delete(id);});
+  hardwareReads.set(id,read);
+ }
+ return hardwareReads.get(id);
+}
 function toast(message){text('toast',message);show('toast',true);clearTimeout(toast.timer);toast.timer=setTimeout(()=>show('toast',false),6000);}
 async function api(path,options={}){
  const response=await fetch('/api'+path,{...options,credentials:'same-origin',headers:{'Content-Type':'application/json',...(options.headers||{})}});
@@ -13,14 +46,14 @@ async function api(path,options={}){
  if(body.identity_failed){
   const device=current();
   if(device&&path.startsWith('/devices/'+device.id+'/')){
-   device.connected=false;state.rows=[];state.power=null;useCapabilities(null);
-   show('table-wrap',false);show('notice',true);text('notice',body.detail);
+   ++state.revision;device.connected=false;state.rows=[];state.power=null;useCapabilities(null);
+   clearHardware();show('table-wrap',false);show('notice',true);text('notice',body.detail);
   }
  }
  if(!response.ok){if(response.status===401 && path!='/login')signedOut();throw Error(typeof body.detail==='string'?body.detail:'The request could not be completed.');}
  return body;
 }
-function signedOut(){for(const dialog of document.querySelectorAll('dialog[open]'))dialog.close();resetSettings();closeConsole();closeSol();show('app',false);show('login-view',true);state.rows=[];state.devices=[];$('login-password').value='';}
+function signedOut(){clearHardware();hardwareReads.clear();++state.revision;for(const dialog of document.querySelectorAll('dialog[open]'))dialog.close();resetSettings();closeConsole();closeSol();show('app',false);show('login-view',true);state.rows=[];state.devices=[];$('login-password').value='';}
 function current(){return state.devices.find(d=>d.id===state.device);}
 async function signedIn(){
  show('login-view',false);show('app',true);state.fullCatalog=await api('/catalog');state.catalog=state.fullCatalog;await reloadDevices();renderNavigation();selectPage(state.page);
@@ -32,6 +65,7 @@ function useCapabilities(capabilities){
  renderDevice();renderNavigation();renderTabs();
 }
 async function reloadDevices(){
+ stopHardware();
  state.devices=await api('/devices');if(!state.devices.some(d=>d.id===state.device))state.device=state.devices[0]?.id||null;
  $('device-picker').replaceChildren();for(const device of state.devices){const option=new Option(device.name,device.id);$('device-picker').add(option);}if(state.device)$('device-picker').value=state.device;
  useCapabilities(current()?.connected?await api(`/devices/${state.device}/capabilities`):null);renderDevices();
@@ -39,11 +73,20 @@ async function reloadDevices(){
 function renderDevice(){
  const device=current();
  const writable=device?.settings_writable&&state.capabilities?.settings;
- text('workspace-mode',writable?'STAGED EDITS':'VIEW ONLY');text('field-mode',writable?'Changes require confirmation':'Read-only connection');text('access-mode',writable?'Confirmed edits':state.capabilities?'Confirmed power':'Not connected');text('access-mode-note',state.capabilities?'Review before sending':'Connect to detect capabilities');text('access-pill',state.capabilities?'CONFIRMATION REQUIRED':'NOT CONNECTED');text('sidebar-mode',writable?'Confirmation required':'Read-only mode');text('sidebar-mode-note',writable?'KVM input starts off':'No power or configuration changes');
+ const power=state.capabilities?.pages.includes('power')&&state.capabilities.power_control!==false;
+ const connected=Boolean(state.capabilities);
+ const review=writable||power;
+ text('workspace-mode',writable?'STAGED EDITS':power?'STATUS + POWER':'VIEW ONLY');
+ text('field-mode',(state.page==='power'&&power)||(writable&&state.rows.some(r=>r.edit))?'Changes require confirmation':'Read-only fields');
+ text('access-mode',writable?'Confirmed edits':power?'Confirmed power':connected?'Read only':'Not connected');
+ text('access-mode-note',review?'Review before sending':connected?'Status access only':'Connect to detect capabilities');
+ text('access-pill',review?'CONFIRMATION REQUIRED':connected?'READ ONLY':'NOT CONNECTED');
+ text('sidebar-mode',review?'Confirmation required':'Read-only mode');
+ text('sidebar-mode-note',writable?'KVM input starts off':power?'Power actions require review':'No power or configuration changes');
  text('crumb-device',device?.name||'No device selected');text('summary-name',device?.name||'No devices');text('summary-address',device?.address||'Add a device to begin');
  $('sol').title=state.capabilities?.sol_transport||'';
  show('sol',Boolean(state.capabilities?.sol));$('sol').disabled=!device?.connected||state.settingsBusy;
- show('kvm',Boolean(state.capabilities?.kvm));text('device-subtitle',device?`${device.address} · ${device.username} · ${state.capabilities?.source||'Management controller'}`:'Add your first DRAC in Manage devices.');text('summary-connection',device?.connected?'Connected':'Disconnected');text('summary-connection-note',device?.connected?(state.capabilities?.ipmi_transport||'Status connection is active'):'Ready when you are');
+ show('kvm',Boolean(state.capabilities?.kvm));text('device-subtitle',device?`${device.address} · ${device.username} · ${state.capabilities?.source||'Management controller'}`:'Add a controller in Manage devices.');text('summary-connection',device?.connected?'Connected':'Disconnected');text('summary-connection-note',device?.connected?(state.capabilities?.ipmi_transport||'Status connection is active'):'Ready when you are');
  text('connect',device?.connected?'Disconnect':'Connect device');$('connect').disabled=!device||state.settingsBusy;$('empty-connect').disabled=!device;$('refresh').disabled=!device?.connected||state.settingsBusy;$('kvm').disabled=!device?.has_password||state.settingsBusy;
 }
 function renderNavigation(){
@@ -83,7 +126,25 @@ function fieldValueNode(row){
  }else value.textContent=row.value;
  return value;
 }
+function clearHardware(reset=true){
+ if(reset)stopHardware();
+ const root=$('hardware-overview');
+ root.replaceChildren();root.hidden=true;delete root.dataset.group;delete root.dataset.level;
+}
 function renderRows(){
+ const hardware=state.page==='hardware'&&state.rows.length>0;
+ show('hardware-overview',hardware);
+ if(hardware){
+  const root=$('hardware-overview');
+  const wrap=root.querySelector('.table-wrap');
+  const left=wrap?.scrollLeft, top=wrap?.scrollTop;
+  const expanded=new Set(Array.from(root.querySelectorAll('details[open]'),el=>el.dataset.sensor));
+  renderHardware(root,state.rows,$('filter').value.trim().toLowerCase(),expanded);
+  if(wrap)root.querySelector('.table-wrap').scrollTo(left,top);
+  renderSettingsTools();
+  if(hardwareReads.has(state.device))$('refresh').disabled=true;
+  return;
+ }
  const term=$('filter').value.trim().toLowerCase();const rows=state.rows.filter(r=>(r.group+' '+r.field+' '+r.value+' '+accessLabel(r.changeability,fieldEditable(r))).toLowerCase().includes(term));$('data-rows').replaceChildren();
  for(const row of rows){
   const tr=document.createElement('tr'),group=document.createElement('td'),field=document.createElement('td'),value=document.createElement('td'),access=document.createElement('td');
@@ -97,17 +158,22 @@ async function selectPage(identifier){
  if(!leaveSettings())return;resetSettings();
  const page=state.catalog.find(p=>p.id===identifier)||state.catalog[0];if(!page)return;
  state.page=page.id;state.section=page.section;state.rows=[];state.power=null;++state.revision;text('page-kicker',page.section.toUpperCase());text('page-title',page.title);text('panel-title',page.title);$('filter').value='';renderNavigation();renderTabs();renderActions();
- show('table-wrap',false);show('notice',false);text('field-count','No data loaded');show('empty',!current()?.connected);if(current()?.connected)await loadPage();
+ clearHardware(false);scheduleHardware();show('table-wrap',false);show('notice',false);text('field-count','No data loaded');show('empty',!current()?.connected);if(current()?.connected)await loadPage();
 }
 async function loadPage(){
  if(!leaveSettings())return;state.drafts.clear();state.settingsNeedsRefresh=false;
  const device=current();if(!device?.connected)return;const revision=++state.revision;const id=state.device,page=state.page;
- show('notice',true);text('notice','Reading current device information…');$('refresh').disabled=true;
- try{const data=await api(`/devices/${id}/pages/${page}`);if(revision!==state.revision)return;
- if(data.capabilities&&!data.capabilities.pages.includes(page)){useCapabilities(data.capabilities);await selectPage(state.page);return;}
- state.rows=data.rows;state.power=data.power||null;if(data.capabilities)useCapabilities(data.capabilities);renderRows();renderActions();show('empty',false);show('table-wrap',state.rows.length>0);show('notice',data.errors.length>0);if(data.errors.length)text('notice','Some information is unavailable: '+data.errors.join(' · '));
- const date=new Date(data.updated);text('summary-updated',date.toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'}));text('panel-note',`Reported via ${state.capabilities?.source||'controller'} · ${date.toLocaleString()}`);
- }catch(error){if(revision!==state.revision)return;state.rows=[];state.power=null;renderRows();renderActions();show('table-wrap',false);show('notice',true);text('notice',error.message);}
+ if(page==='hardware'&&state.rows.length){
+  text('panel-note','Refreshing IPMI sensors… Showing the last readings.');
+ }else{
+  show('notice',true);text('notice',page==='hardware'?'Reading IPMI sensors and thresholds… Large sensor lists may take a minute.':'Reading current device information…');
+ }
+ $('refresh').disabled=true;
+ try{const data=await (page==='hardware'?readHardware(id):api(`/devices/${id}/pages/${page}`));if(revision!==state.revision)return;
+ if(data.capabilities&&!data.capabilities.pages.includes(page)){if(page==='hardware')stopHardware();useCapabilities(data.capabilities);await selectPage(state.page);return;}
+ state.rows=data.rows;state.power=data.power||null;if(data.capabilities)useCapabilities(data.capabilities);renderRows();renderActions();show('empty',false);show('table-wrap',page!=='hardware'&&state.rows.length>0);show('notice',data.errors.length>0);if(data.errors.length)text('notice','Some information is unavailable: '+data.errors.join(' · '));
+ const date=new Date(data.updated);text('summary-updated',date.toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'}));text('panel-note',`Reported via ${data.source||state.capabilities?.source||'controller'} · ${date.toLocaleString()}`);
+ }catch(error){if(revision!==state.revision)return;state.rows=[];state.power=null;renderRows();renderActions();clearHardware();scheduleHardware();text('panel-note','Read failed');show('table-wrap',false);show('notice',true);text('notice',error.message);}
  finally{if(revision===state.revision)$('refresh').disabled=!current()?.connected;}
 }
 function identityText(label,identity,preLogin=false){
@@ -133,8 +199,9 @@ function reviewIdentity(review){
 }
 async function toggleConnection(){
  if(!leaveSettings())return;resetSettings();
+ stopHardware();
  const device=current();if(!device)return;closeSol();if(!device.has_password&&!device.connected){editProfile(device);return;}
- $('connect').disabled=true;show('notice',true);text('notice',device.connected?'Closing the status connection…':'Connecting to your DRAC…');
+ $('connect').disabled=true;show('notice',true);text('notice',device.connected?'Closing the status connection…':'Connecting to the controller…');
  try{
   const path='/devices/'+device.id+'/'+(device.connected?'disconnect':'connect');
   let result=await api(path,{method:'POST'});
@@ -308,7 +375,7 @@ async function openConsole(){
        consoleInput()?.update(info);phase=info.state;if(phase==='connected'&&!connectedAt)connectedAt=Date.now();
        if(phase==='failed'||phase==='expired')terminal=true;
        if(info.identity_failed&&current()?.id===device){
-        current().connected=false;state.rows=[];state.power=null;useCapabilities(null);show('table-wrap',false);
+        ++state.revision;current().connected=false;state.rows=[];state.power=null;useCapabilities(null);clearHardware();show('table-wrap',false);
         show('notice',true);text('notice','Device identity changed. Reconnect to review it.');
        }
        $('console-canvas').hidden=phase!=='connected';renderConsoleStatus(phase,'',info);
@@ -329,8 +396,14 @@ async function openConsole(){
  await connectStream();$('kvm').disabled=!current()?.has_password;
 }
 $('login-form').onsubmit=async event=>{event.preventDefault();const button=event.submitter;button.disabled=true;try{await api('/login',{method:'POST',body:JSON.stringify({password:$('login-password').value})});$('login-password').value='';await signedIn();}catch(error){text('login-error',error.message);}finally{button.disabled=false;}};
-$('device-picker').onchange=async()=>{if(!leaveSettings()){$('device-picker').value=state.device;return;}resetSettings();closeSol();await closeConsole();state.device=$('device-picker').value;useCapabilities(current()?.connected?await api(`/devices/${state.device}/capabilities`):null);text('summary-updated','Not yet');renderDevice();await selectPage('overview');};
+$('device-picker').onchange=async()=>{if(!leaveSettings()){$('device-picker').value=state.device;return;}stopHardware();resetSettings();closeSol();await closeConsole();++state.revision;clearHardware();state.rows=[];show('table-wrap',false);state.device=$('device-picker').value;useCapabilities(current()?.connected?await api(`/devices/${state.device}/capabilities`):null);text('summary-updated','Not yet');renderDevice();await selectPage('overview');};
 $('connect').onclick=toggleConnection;$('empty-connect').onclick=toggleConnection;$('refresh').onclick=loadPage;$('filter').oninput=renderRows;
+$('auto-refresh').onchange=()=>{
+ autoDevice=$('auto-refresh').checked&&state.page==='hardware'&&current()?.connected?state.device:null;
+ scheduleHardware();
+};
+document.addEventListener('visibilitychange',scheduleHardware);
+window.addEventListener('pagehide',stopHardware);
 $('activity').onclick=async()=>{
  try{
   const entries=await api('/activity');
@@ -347,7 +420,7 @@ for(const button of document.querySelectorAll('[data-about]'))button.onclick=()=
 for(const button of document.querySelectorAll('[data-close]'))button.onclick=()=>{$(button.dataset.close).close();if(button.dataset.close==='profile-dialog')$('profile-password').value='';};
 $('profile-form').onsubmit=async event=>{event.preventDefault();const id=$('profile-form').dataset.id;const body={name:$('profile-name').value.trim(),address:$('profile-address').value.trim(),username:$('profile-user').value.trim(),ipmi_policy:$('profile-policy').value,ipmi_only:$('profile-only').checked};if($('profile-password').value||!id)body.password=$('profile-password').value;event.submitter.disabled=true;
  try{const saved=await api('/devices'+(id?'/'+id:''),{method:id?'PUT':'POST',body:JSON.stringify(body)});state.device=saved.id;$('profile-password').value='';$('profile-dialog').close();await reloadDevices();await selectPage('overview');toast('Device profile saved.');}catch(error){text('profile-error',error.message);}finally{event.submitter.disabled=false;}};
-$('profile-dialog').addEventListener('close',()=>{$('profile-password').value='';});$('logout').onclick=async()=>{if(!leaveSettings())return;resetSettings();closeSol();await closeConsole();try{await api('/logout',{method:'POST'});}finally{signedOut();}};
+$('profile-dialog').addEventListener('close',()=>{$('profile-password').value='';});$('logout').onclick=async()=>{if(!leaveSettings())return;stopHardware();resetSettings();closeSol();await closeConsole();try{await api('/logout',{method:'POST'});}finally{signedOut();}};
 $('apply-settings').onclick=applySettings;$('discard-settings').onclick=()=>{state.drafts.clear();renderRows();};$('cancel-settings').onclick=cancelSettingsReview;$('confirm-settings').onclick=confirmSettings;$('settings-review').addEventListener('cancel',event=>{event.preventDefault();cancelSettingsReview();});
 initSol();
 $('kvm').onclick=openConsole;$('close-kvm').onclick=closeConsole;$('kvm-dialog').addEventListener('cancel',event=>{event.preventDefault();closeConsole();});

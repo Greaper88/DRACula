@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.1.6 — IPMI hardware overview
+
+- Add an IPMI health overview to both apps with sensor groups, status filters,
+  controller thresholds and in-memory trends for up to 30 numeric readings.
+- Offer an optional 60-second auto-refresh while the hardware overview is
+  visible. Manual refresh remains the default.
+- Show chassis status and field-replaceable unit inventory when available.
+  Preserve DRAC features while viewing IPMI hardware.
+- Distinguish intentional IPMI-only connections from HTTP fallback, and show
+  read-only access when the IPMI session lacks power control privileges.
+
 ## 0.1.5 — security improvements
 
 - Review the DRAC HTTPS certificate before login and track the server service
@@ -11,7 +22,7 @@
 - Update and pin the web stack, redact validation errors, limit request sizes
   and close shared status sessions after the last dashboard sign-out.
 - Document the HTTPS and WSS reverse proxy and remaining legacy network risks.
-  Read the [upgrade notes](docs/RELEASE_NOTES.md) before upgrading.
+  Read the [0.1.5 upgrade notes](https://github.com/Greaper88/DRACula/releases/tag/v0.1.5) before upgrading.
 
 ## 0.1.4 — Serial over LAN
 

@@ -22,6 +22,11 @@ def read_field():
     if not line or not line.endswith('\n'):raise ValueError('Invalid bridge input')
     return base64.b64decode(line.strip(),validate=True).decode()
 
+def emit_features(caps):
+    emit('FEATURES',str(caps['kvm']).lower(),str(caps['settings']).lower(),caps['source'],
+         str(caps['sol']).lower(),caps['ipmi_transport'],caps['sol_transport'],
+         str(caps.get('power_control',True)).lower())
+
 def desktop_sol(host,user,password):
     import select
     import threading
@@ -149,7 +154,8 @@ def main():
         del password
         editor=management.editor
         emit('READY',device.host)
-        capabilities=management.capabilities();emit('FEATURES',str(capabilities['kvm']).lower(),str(capabilities['settings']).lower(),capabilities['source'],str(capabilities['sol']).lower(),capabilities['ipmi_transport'],capabilities['sol_transport'])
+        capabilities=management.capabilities()
+        emit_features(capabilities)
         for page in PAGES:
             if page.key in capabilities['pages']:emit('PAGE',page.key,page.section,page.title,'; '.join(page.actions))
         emit('END')
@@ -186,7 +192,8 @@ def main():
                 emit('ERROR','Unknown read-only page');emit('END');continue
             page=BY_KEY[command[5:]]
             rows,errors=management.page(page.key)
-            caps=management.capabilities();emit('FEATURES',str(caps['kvm']).lower(),str(caps['settings']).lower(),caps['source'],str(caps['sol']).lower(),caps['ipmi_transport'],caps['sol_transport'])
+            caps=management.capabilities()
+            emit_features(caps)
             for key in caps['pages']:emit('CAPABILITY',key)
             if management.power_model:
                 p=management.power_model;emit('POWER',p['revision'],p['state'],p['source'])
@@ -194,6 +201,11 @@ def main():
                     if not action['supported']:continue
                     emit('POWER_ACTION',action['id'],action['label'],str(action['enabled']).lower(),action['reason'],action['source'])
             for row in rows:
+                if row.sensor:
+                    s=row.sensor
+                    emit('SENSOR',row.field,row.group.removeprefix('IPMI / '),row.value,s['level'],s['label'],
+                         ' · '.join(s['limits']),','.join(map(str,s['history'])),s['address'],s['unit'])
+                    continue
                 emit('FIELD',row.group,row.field,row.value,'' if row.checked is None else str(row.checked).lower(),row.changeability,row.evidence,row.key)
                 if row.edit:
                     e=row.edit;emit('EDIT',row.key,e['type'],e['value'],e['revision'],e.get('min',''),e.get('max',''),str(e.get('allow_zero',False)).lower(),e.get('max_length',''),e.get('on',''),e.get('off',''))

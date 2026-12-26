@@ -36,6 +36,7 @@ class ManagementTests(unittest.TestCase):
     def test_http_login_failure_falls_back_and_hides_vendor_features(self):
         d=Mock();d.host='192.0.2.1';d.login.side_effect=RuntimeError('HTTP 500')
         with patch('dracula.management.IpmiAdapter') as cls:
+            cls.return_value.discover_hardware.return_value=set()
             cls.return_value.page.side_effect=lambda key:([FieldRow('IPMI','Device','BMC')],[]) if key in ('overview','rac') else ([],[])
             session=ManagementSession(d,'root','pw');caps=session.capabilities()
             self.assertEqual(set(caps['pages']),{'overview','rac','power'});self.assertFalse(caps['kvm']);self.assertFalse(caps['settings']);self.assertNotIn('services',caps['pages']);cls.return_value.probe.assert_called_once();session.close();cls.return_value.close.assert_called_once()

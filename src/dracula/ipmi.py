@@ -3,6 +3,7 @@
 """Bounded, device-scoped IPMI adapter. No shell or browser-facing credentials."""
 import ipaddress,os,re,shutil,subprocess,time
 from .status import FieldRow
+from .hardware import SensorHistory, inventory, parse_sdr, parse_sensors
 
 class IpmiError(RuntimeError):pass
 
@@ -15,6 +16,10 @@ READS={'overview':('mc','info'),'rac':('mc','info'),'power':('chassis','status')
        'voltages':('sdr','type','Voltage'),'supplies':('sdr','type','Power Supply'),
        'battery':('sdr','type','Battery'),'intrusion':('sdr','type','Physical Security')}
 POWER={'on':'on','off':'off','reset':'reset','cycle':'cycle','soft':'soft'}
+INVENTORY={'fru':('fru','print'),'chassis':('chassis','status')}
+SDR=('sdr','elist','all')
+SENSORS=('sensor','list')
+HARDWARE_PAGES={'hardware', *INVENTORY}
 
 class IpmiAdapter:
     name='IPMI'
@@ -22,6 +27,8 @@ class IpmiAdapter:
         self.transports=POLICIES[policy]
         self.host=str(ipaddress.IPv4Address(host));self.user=user;self.password=password
         self.transport=None;self.privilege=None;self.failed_until=0
+        self.sensors=SensorHistory()
+        self._inventory={}
     @property
     def transport_label(self):
         return LABELS.get(self.transport,'')
@@ -37,7 +44,8 @@ class IpmiAdapter:
         return args,env
     def _run(self,command,transport=None,privilege=None):
         args,env=self.command(command,transport,privilege)
-        try:r=subprocess.run(args,env=env,capture_output=True,timeout=12,check=False)
+        timeout=45 if command in (SDR,SENSORS,INVENTORY['fru']) else 12
+        try:r=subprocess.run(args,env=env,capture_output=True,timeout=timeout,check=False)
         except (OSError,subprocess.TimeoutExpired):raise IpmiError('IPMI did not return a definite response.') from None
         if r.returncode:raise IpmiError('IPMI request failed or was not permitted.')
         if len(r.stdout)>2_000_000:raise IpmiError('IPMI response was too large.')
@@ -84,9 +92,58 @@ class IpmiAdapter:
     def submit_power(self,action):
         if action not in POWER or not self.transport or self.privilege!='ADMINISTRATOR':raise IpmiError('IPMI power control is not available.')
         self._run(('chassis','power',POWER[action]))
+    def _optional(self,command):
+        try:return self._run(command)
+        except IpmiError:return ''
+
+    def discover_hardware(self):
+        """Probe once per connection. Defer long sensor reads on standard BMCs."""
+        if not self.transport:
+            try:self.probe()
+            except IpmiError:return set()
+        pages=set()
+        info=self._optional(('sdr','info'))
+        count=re.search(r'^\s*Record Count\s*:\s*(\d+)',info,re.I|re.M)
+        has_sensors = count and count[1].strip('0')
+        if not count:
+            # Some BMCs can read sensors but lack repository statistics.
+            has_sensors = parse_sdr(self._optional(SDR)) or parse_sensors(self._optional(SENSORS))
+        if has_sensors:
+            pages.add('hardware')
+        for key,command in INVENTORY.items():
+            rows=inventory(self._optional(command),fru=key=='fru')
+            if rows:
+                pages.add(key)
+                if key=='fru':self._inventory[key]=rows
+        return pages
+
+    def _sensor_page(self):
+        samples=parse_sdr(self._optional(SDR))
+        errors=[]
+        if not samples:
+            samples=parse_sensors(self._optional(SENSORS))
+            if not samples:
+                self.sensors=SensorHistory()
+                return [],['No IPMI sensor readings returned.']
+            self.sensors.set_limits(samples,samples)
+            errors.append('Decoded sensor states are unavailable. Showing the sensor list.')
+        elif self.sensors.signature(samples)!=self.sensors.roster:
+            # Never reuse readings. Only limits are stable for the same SDR roster.
+            details=parse_sensors(self._optional(SENSORS))
+            self.sensors.set_limits(samples,details)
+            if not details:
+                self.sensors.roster=None
+                errors.append('Sensor thresholds are unavailable.')
+        return self.sensors.rows(samples),errors
+
     def page(self,key):
-        if key not in READS:return [],['This page is not available through IPMI.']
+        if key not in READS and key not in HARDWARE_PAGES:return [],['This page is not available through IPMI.']
         if not self.transport:self.probe()
+        if key=='hardware':return self._sensor_page()
+        if key in INVENTORY:
+            rows=self._inventory.pop(key,None)
+            if rows is None:rows=inventory(self._run(INVENTORY[key]),fru=key=='fru')
+            return rows,[] if rows else ['No IPMI records returned.']
         output=self._run(READS[key]);rows=[]
         for index,line in enumerate(output.splitlines()):
             if not line.strip() or re.search(r'not found|no (matching |sensor |SDR )?records|not supported',line,re.I):continue
@@ -98,4 +155,6 @@ class IpmiAdapter:
             if re.search(r'password|secret|token|session.?id|community|auth.*key',name,re.I):continue
             rows.append(FieldRow('IPMI',name,value,changeability='read-only',evidence='Reported by BMC via IPMI'))
         return rows,[]
-    def close(self):self.password='';self.transport=None;self.privilege=None
+    def close(self):
+        self.password='';self.transport=None;self.privilege=None
+        self._inventory.clear();self.sensors=SensorHistory()

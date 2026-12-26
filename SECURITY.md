@@ -13,7 +13,7 @@ follow the [HTTPS and secure WebSocket guide](docs/https.md). Require a VPN
 or a gateway enforcing MFA before allowing outside access. Restrict the entire
 site, including static files and WebSocket upgrades. Avoid direct Internet
 exposure. The [0.1.4 review](docs/security-review-0.1.4.md) describes the older
-release. The sections below describe the 0.1.5 desktop and Docker builds.
+release. The sections below describe the 0.1.6 desktop and Docker builds.
 
 HTTPS protects the browser's requests, including credentials entered in forms.
 Both consoles use WSS when the dashboard loads over HTTPS. The proxy terminates
@@ -21,7 +21,7 @@ that protection. Secure any upstream network hop separately.
 
 ## Device connections
 
-| Path | What to assume in 0.1.5 |
+| Path | What to assume in 0.1.6 |
 | --- | --- |
 | DRAC 5 management | The legacy client uses TLS 1.0 and checks the approved SHA-256 leaf fingerprint on each socket before transmitting HTTP data. It does not validate a CA chain, expiry or hostname. |
 | DRAC 5 KVM | The supported profile requires `EncryptionEnabled=0`. The legacy viewer permits SSLv3 during authentication. Treat screen content and input as potentially observable on the controller network. The viewer JAR checksum verifies the program, not the controller. |

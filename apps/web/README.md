@@ -6,7 +6,7 @@ This preview targets **Linux AMD64**. ARM64 is not validated.
 
 ## Published image
 
-Use `ghcr.io/greaper88/dracula:0.1.5` with the copyable configuration in the
+Use `ghcr.io/greaper88/dracula:0.1.6` with the copyable configuration in the
 [root README](../../README.md#web-app-published-docker-image), or
 [compose.release.yaml](../../compose.release.yaml). Run the password-setup command
 there before starting. No checkout or local image build is needed.
@@ -39,7 +39,7 @@ DRACULA_PORT=8790 ./apps/web/start.sh
 The app needs connectivity from its container to each selected management
 controller. Native IPMI access uses `ipmitool`, which is included in the image.
 
-In 0.1.5 builds, verify the first DRAC certificate fingerprint before signing
+Verify the first DRAC certificate fingerprint before signing
 in. **Manage devices → Edit** displays the saved fingerprint and tag and
 offers IPMI security choices. **IPMI only** skips HTTPS. **Activity** displays
 recent events. The host must support Linux Landlock ABI 3 or later for KVM.
@@ -92,7 +92,7 @@ Build the normal runtime-free image:
 
 ```sh
 docker build --platform linux/amd64 -f apps/web/Dockerfile \
-  --build-arg BUNDLE_JAVA=false -t dracula-web:0.1.5 .
+  --build-arg BUNDLE_JAVA=false -t dracula-web:0.1.6 .
 ```
 
 For a private deployment that needs Java included in its image:
@@ -110,12 +110,24 @@ The project image is published to GitHub Container Registry. To publish a
 separate image under your own registry, replace the placeholder and tag:
 
 ```sh
-docker tag dracula-web:0.1.5 YOUR_REGISTRY/dracula-web:0.1.5
-docker push YOUR_REGISTRY/dracula-web:0.1.5
+docker tag dracula-web:0.1.6 YOUR_REGISTRY/dracula-web:0.1.6
+docker push YOUR_REGISTRY/dracula-web:0.1.6
 ```
 
 To run a published image, replace the Compose service's `image` and remove its
 `build` block. Dashboard setup and persistent volumes are still required.
+
+## IPMI hardware
+
+Choose **IPMI only** for a BMC without a DRAC. Under **Hardware → Health
+overview**, select a status count or a group to filter the sensor list. Expand
+**View limits** to see the thresholds supplied by the controller. To collect
+a sample every minute, select **Auto-refresh every 60 seconds** beside the
+filter. It starts off and pauses on other pages and hidden browser tabs.
+Switching devices, disconnecting, signing out or reloading clears the option.
+The timer belongs to the current browser tab. All dashboard users sharing a
+device connection share the samples until it closes. **System → Chassis** and
+**Hardware → FRU inventory** appear when the BMC returns usable records.
 
 ## Settings and power
 

@@ -7,12 +7,12 @@ installed separately.
 
 ## Download and launch
 
-Download [DRACula-0.1.5.jar](https://github.com/Greaper88/DRACula/releases/download/v0.1.5/DRACula-0.1.5.jar)
-from the [release page](https://github.com/Greaper88/DRACula/releases/tag/v0.1.5).
+Download [DRACula-0.1.6.jar](https://github.com/Greaper88/DRACula/releases/download/v0.1.6/DRACula-0.1.6.jar)
+from the [release page](https://github.com/Greaper88/DRACula/releases/tag/v0.1.6).
 Double-click it if JAR files are associated with Java, or run:
 
 ```sh
-java -jar DRACula-0.1.5.jar
+java -jar DRACula-0.1.6.jar
 ```
 
 First setup requires HTTPS access to GitHub's official standalone-Python release.
@@ -33,7 +33,7 @@ This confirms setup/runtime startup; hardware access and vendor KVM compatibilit
 on non-Linux systems remain unverified.
 
 Run under an unprivileged OS account on a trusted management network.
-When you connect to a DRAC 5, version 0.1.5 prompts you to
+When you connect to a DRAC 5, DRACula prompts you to
 verify the first certificate before login and records the service tag. See
 **Manage devices → Edit** for the pairing and IPMI policy, and **Activity** for
 recent events. The viewer requires the controller's KVM encryption setting
@@ -55,7 +55,7 @@ not move or delete saved profiles.
 
 ## KVM dependencies on Linux x86-64
 
-The 0.1.5 viewer needs Linux Landlock ABI 3 or later. Missing support blocks
+The viewer needs Linux Landlock ABI 3 or later. Missing support blocks
 KVM while leaving status and SOL available. The portable JAR prepares private Java on first KVM use. The viewer also requires
 32-bit glibc, libstdc++, X11, Xext, Xrender, Xtst, Xi, freetype, fontconfig and ALSA.
 Starting in 0.1.3, desktop builds check Java's graphics and fonts locally before starting
@@ -89,7 +89,7 @@ Commons dependencies from Maven Central. Build with:
 ./apps/desktop/build.sh
 ```
 
-The output is `dist/DRACula-0.1.5.jar`. It embeds Java dependencies with their
+The output is `dist/DRACula-0.1.6.jar`. It embeds Java dependencies with their
 upstream notices, shared Python source and launcher support files, with no device
 credentials, runtime binaries or Dell viewer.
 
@@ -131,10 +131,17 @@ save. Keep local state out of source archives and issue reports.
 
 ## Using the manager
 
-Supported DRAC 5 devices expose 28 tabs across System, Logs, Hardware, Controller,
-Access, Alerts, Console and Maintenance. Tabs read when first selected; **Refresh
-tab** reads again. Filtering and sorting operate on the displayed fields.
-Unsupported pages disappear on IPMI-only connections.
+The available tabs depend on the controller. Select **IPMI only** for a BMC
+without a DRAC. Open **Hardware → Health overview**
+to filter sensor groups, show **Alerts only** and select a row to see its
+thresholds. **Refresh tab** adds a numeric sample to the trend. Select
+**Auto-refresh every 60 seconds** below the table for periodic readings.
+The option starts off. Switching tabs or minimizing the manager pauses it.
+Returning starts a new 60-second interval. Disconnecting or switching devices
+clears the option and the trend history. Filtering and sorting use the
+current snapshot.
+Look for **System → Chassis** and **Hardware → FRU inventory** on controllers
+that report those records.
 
 Binary fields use labeled toggles. Editable settings stage local drafts;
 **Apply changes…** shows the device, old values, proposed values and warnings.

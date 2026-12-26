@@ -373,7 +373,8 @@ async def page(identifier:str,page:str,request:Request):
             rows,errors=connection.page(page);return rows,errors,{}
         with connection.lock:
             rows,errors=connection.page(page)
-            return rows,errors,{'capabilities':connection.management.capabilities(),'power':connection.management.power_model}
+            return rows,errors,{'capabilities':connection.management.capabilities(),'power':connection.management.power_model,
+                                'source':connection.management.source}
     rows,errors,metadata=await asyncio.to_thread(read)
     return metadata|{'rows':[asdict(row) for row in rows],'errors':errors,'updated':datetime.now(timezone.utc).isoformat(),'read_only':not any(row.edit is not None for row in rows)}
 

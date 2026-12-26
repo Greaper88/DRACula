@@ -1,6 +1,6 @@
 # DRACula 0.1.4 security review
 
-This historical review describes the tagged release. See the [0.1.5 changes](RELEASE_NOTES.md) and [current security boundaries](../SECURITY.md) for the source checkout.
+This historical review describes the tagged release. See the [0.1.5 changes](https://github.com/Greaper88/DRACula/releases/tag/v0.1.5) and [current security boundaries](../SECURITY.md) for the source checkout.
 
 Reviewed 2026-12-24 (America/Chicago) against [v0.1.4, commit d5e0221](https://github.com/Greaper88/DRACula/tree/d5e0221cfccd102afe80a4c68888390e6e15610e).
 This is a maintainer-facing, AI-assisted source and packaging review with

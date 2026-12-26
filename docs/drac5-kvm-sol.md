@@ -11,7 +11,7 @@ controller account and an isolated management network. Read the
 KVM profile requires viewer encryption off. HTTPS to the dashboard protects
 only the browser side.
 
-For 0.1.5 builds, verify the SHA-256 fingerprint independently before accepting
+Verify the SHA-256 fingerprint independently before accepting
 the first login. Check the reported tag against the server label. A changed
 pairing requires review. KVM requires Linux Landlock ABI 3 or later.
 

@@ -1,5 +1,40 @@
 # AI disclosure
 
+## 0.1.6 release
+
+Prepared the public download links, Compose image, release notes and upgrade
+guidance. Checked the desktop and Docker packages for publication.
+
+```text
+AI-Agent: Codex
+AI-Model-Version: GPT 6.3 Astra, Extra High
+AI-Inference-Date: 2026-12-26T14:41:39-06:00
+```
+
+## 0.1.6 hardware auto-refresh
+
+Added an optional 60-second hardware overview timer in both apps, preserved
+sensor selections and expanded thresholds, and tested the controls using
+synthetic data and authorized read-only IPMI access.
+
+```text
+AI-Agent: Codex
+AI-Model-Version: GPT 6.3 Astra, Extra High
+AI-Inference-Date: 2026-12-26T13:18:37-06:00
+```
+
+## 0.1.6 IPMI hardware overview
+
+Expanded read-only IPMI discovery, chassis and FRU views, sensor health,
+thresholds and connection-local trends in both apps. Added regression tests,
+updated setup guidance and checked candidate builds and read-only hardware data.
+
+```text
+AI-Agent: Codex
+AI-Model-Version: GPT 6.3 Astra, Extra High
+AI-Inference-Date: 2026-12-25T12:39:03-06:00
+```
+
 ## 0.1.5 release
 
 Updated the published image and desktop download references, upgrade guidance
